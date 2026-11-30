@@ -124,7 +124,7 @@ public sealed class TimerTaskTweak : TweakBase
         What = "Installs DpcTimerRes.exe (the app's own 40 KB tool) and a logon task that starts it hidden, with no time limit and restart on failure. It asks Windows for the chosen resolution and tells Windows 11 not to drop that request just because it has no window.",
         Why = "Mixed evidence. The desktop runs it; the keep-or-drop test (MK1 1% lows with it on vs off) is still open. LatencyMon showed the CCD1 spikes weren't caused by it.",
         Cost = "Doubles timer interrupts on every core. On laptops it also stops the CPU resting on battery.",
-        CanBreak = "Nothing known. Needs \"Global timer requests\" on to apply system-wide.",
+        CanBreak = "Needs \"Global timer requests\" on Windows 11 for system-wide effect. That switch is not needed on Windows 7–8.1.",
         Evidence = Evidence.Anecdotal,
         CostClass = TweakCost.Small,
         Risk = Risk.Low,
@@ -239,7 +239,7 @@ public static class BootTasksModule
             DefaultSelected = !profile.IsLaptop,
         }, journal, @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel", "GlobalTimerResolutionRequests",
             RegistryValueKind.DWord, 1,
-            () => profile.Windows.SupportsGlobalTimer ? null : "Only Windows 11 and Server 2022+ have this switch; Windows 10 can't make timer requests global.");
+            () => profile.Windows.SupportsGlobalTimer ? null : "This switch only exists on Windows 11 and Server 2022+; it isn't needed on Windows 7–8.1.");
 
         yield return new TimerTaskTweak(journal, options, defaultOn: !profile.IsLaptop);
     }

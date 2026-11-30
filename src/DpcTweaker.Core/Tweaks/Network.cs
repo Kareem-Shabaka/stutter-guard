@@ -139,7 +139,8 @@ public sealed class NicPropertyTweak : TweakBase, IBatchFinisher
     {
         if (_nic.NetCfgInstanceId is null) throw new InvalidOperationException("Restart the adapter or Windows to use the new values.");
         string script = $$"""
-            $a = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceGuid -eq {{PowerShellBridge.Quote(_nic.NetCfgInstanceId)}} } | Select-Object -First 1
+            if (-not (Get-Command Restart-NetAdapter -ErrorAction SilentlyContinue)) { '{"ok":false}'; return }
+            $a = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { [string]$_.InterfaceGuid -eq {{PowerShellBridge.Quote(_nic.NetCfgInstanceId)}} } | Select-Object -First 1
             if ($a) { Restart-NetAdapter -InputObject $a -Confirm:$false -ErrorAction Stop; '{"ok":true}' } else { '{"ok":false}' }
             """;
         var r = PowerShellBridge.RunJson(script, 60_000);

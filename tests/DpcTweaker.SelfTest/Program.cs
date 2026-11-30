@@ -1116,7 +1116,7 @@ Console.WriteLine("Telemetry preview: the user sees exactly what is sent");
     Check("preview shows the destination", pv.Contains("discord.com/api/webhooks"));
     Check("preview shows the message text", pv.Contains("a message"));
     Check("preview lists the report attachment with its size", pv.Contains("scan-report.txt") && pv.Contains("bytes"));
-    Check("preview lists the log attachment", pv.Contains("stutterguard.log") && pv.Contains("2,048 bytes"));
+    Check("preview lists the log attachment", pv.Contains("stutterguard.log") && pv.Contains($"{2048:N0} bytes"));
     Check("preview shows the report verbatim", pv.Contains("SCAN REPORT BODY"));
     Check("preview states what is NOT sent", pv.Contains("NOT SENT") && pv.Contains("IP address"));
     Check("preview never leaks a webhook token", !pv.Contains("/123/") || pv.Contains("…"));
@@ -4582,7 +4582,7 @@ Console.WriteLine("Triage: names the costs that interrupt pinning cannot remove"
     Check("DPC on a reserved core is detected", hotFinding is not null, string.Join(" | ", hot.Select(x => x.Title)));
     Check("the reserved-core finding is High", hotFinding?.Severity == TriageSeverity.High);
     Check("the reserved-core finding says affinity CAN help", hotFinding is { AffinityCanFix: true });
-    Check("it names the offending CPU and its share", hotFinding is not null && hotFinding.Title.Contains("CPU 2") && hotFinding.Title.Contains("4.10"), hotFinding?.Title ?? "");
+    Check("it names the offending CPU and its share", hotFinding is not null && hotFinding.Title.Contains("CPU 2") && hotFinding.Title.Contains($"{4.10:0.00}"), hotFinding?.Title ?? "");
     Check("only the hot core is listed", hotFinding is not null && !hotFinding.Title.Contains("CPU 0"), hotFinding?.Title ?? "");
 
     // ---- below the threshold: silence ----
@@ -5332,6 +5332,12 @@ Console.WriteLine("PowerShell bridge: a script on disk, not base64 on a command 
     }
     catch (Exception ex) { uniDetail = ex.Message; }
     Check("a non-ASCII value round-trips (the .ps1 is written with a BOM)", okUnicode, uniDetail);
+
+    var legacyJson = PowerShellBridge.RunJson("ConvertTo-SgJson @{ rows = @(@{ n = 'Caf\u00e9'; enabled = $true }); absent = $null; long = ('a\\b' * 4096) } -Classic");
+    var legacyRow = legacyJson.Arr("rows").Single();
+    Check("PowerShell 2 serializer preserves arrays, Unicode, booleans, nulls and long lines",
+        legacyRow.Str("n") == "Caf\u00e9" && legacyRow.Bool("enabled") == true && legacyJson.Str("absent") is null
+        && legacyJson.Str("long")?.Length == 3 * 4096);
 
     // No temp scripts may be left behind, on success or on failure.
     var leftover = Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1");

@@ -155,7 +155,7 @@ public static class JournalRestorer
         sb.AppendLine("# Undoes every change the app recorded. Run as administrator (also works in Safe Mode), then restart.");
         sb.AppendLine("$ErrorActionPreference = 'Continue'");
         sb.AppendLine("$p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())");
-        sb.AppendLine("if (-not $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Start-Process powershell.exe -Verb RunAs -ArgumentList \"-NoProfile -ExecutionPolicy Bypass -File `\"$PSCommandPath`\"\"; exit }");
+        sb.AppendLine("if (-not $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $scriptPath = $MyInvocation.MyCommand.Path; Start-Process powershell.exe -Verb RunAs -ArgumentList \"-NoProfile -ExecutionPolicy Bypass -File `\"$scriptPath`\"\"; exit }");
         sb.AppendLine("function RegSet($path, $name, $type, $value) { if (-not (Test-Path -LiteralPath $path)) { New-Item -LiteralPath $path -Force | Out-Null }; New-ItemProperty -LiteralPath $path -Name $name -PropertyType $type -Value $value -Force | Out-Null; Write-Host \"restored $name\" }");
         sb.AppendLine("function RegDel($path, $name) { Remove-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue; Write-Host \"removed $name\" }");
         sb.AppendLine();

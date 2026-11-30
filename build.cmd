@@ -1,5 +1,5 @@
 @echo off
-rem Stutter Guard - build. Needs the .NET 10 SDK:  winget install Microsoft.DotNet.SDK.10
+rem Stutter Guard Legacy - build. Needs the .NET SDK from global.json on PATH.
 rem Output: publish\StutterGuard.exe (one self-contained file). Log: build-log.txt
 setlocal
 cd /d "%~dp0"
@@ -12,7 +12,7 @@ echo Stutter Guard build %DATE% %TIME% > "%LOG%"
 
 where dotnet >> "%LOG%" 2>&1
 if errorlevel 1 (
-  echo .NET SDK not found. Install it with:  winget install Microsoft.DotNet.SDK.10 >> "%LOG%"
+  echo Install .NET SDK 6.0.428 and add its folder to PATH. >> "%LOG%"
   type "%LOG%"
   exit /b 1
 )
@@ -21,7 +21,11 @@ dotnet --list-sdks >> "%LOG%" 2>&1
 echo. >> "%LOG%"
 echo === self tests === >> "%LOG%"
 dotnet run --project tests\DpcTweaker.SelfTest -c Release >> "%LOG%" 2>&1
-if errorlevel 1 echo SELF TESTS FAILED >> "%LOG%"
+if errorlevel 1 (
+  echo SELF TESTS FAILED >> "%LOG%"
+  type "%LOG%"
+  exit /b 1
+)
 
 echo. >> "%LOG%"
 echo === publish === >> "%LOG%"
@@ -67,7 +71,7 @@ for %%P in (DpcTweaker.Core DpcTweaker.UI DpcTweaker.App) do (
 echo Publishing 2 of 2, from a clean state and a different path...
 dotnet publish src\DpcTweaker.App\DpcTweaker.App.csproj -c Release -o "%RB%" --nologo -v q
 if errorlevel 1 goto :reprofail
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$a=(Get-FileHash '%RA%\StutterGuard.exe' -Algorithm SHA256).Hash; $b=(Get-FileHash '%RB%\StutterGuard.exe' -Algorithm SHA256).Hash; $sa=(Get-Item '%RA%\StutterGuard.exe').Length; $sb=(Get-Item '%RB%\StutterGuard.exe').Length; if ($a -eq $b) { Write-Host ('REPRODUCIBLE  ' + $sa + ' bytes  ' + $a); exit 0 } else { Write-Host 'NOT REPRODUCIBLE'; Write-Host ('  ' + $sa + ' bytes  ' + $a); Write-Host ('  ' + $sb + ' bytes  ' + $b); exit 1 }"
+fc /b "%RA%\StutterGuard.exe" "%RB%\StutterGuard.exe" >NUL
 if errorlevel 1 goto :reprofail
 rmdir /s /q "%RA%" 2>nul
 rmdir /s /q "%RB%" 2>nul

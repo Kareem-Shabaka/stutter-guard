@@ -2,7 +2,7 @@
 
 ## Build and test
 
-Needs the .NET 10 SDK on Windows x64.
+Needs the .NET 6.0.428 SDK on Windows x64 (`global.json`). Add the SDK folder to `PATH` if using the ZIP.
 
 ```powershell
 dotnet build -c Release
@@ -14,7 +14,7 @@ The self-test executable has no third-party dependencies by design, so it runs a
 A pull request that changes behaviour without an assertion covering it is likely to be asked for one.
 
 Note what the test project does **not** cover: it references `DpcTweaker.Core` and `DpcTweaker.UI` - the
-view models are plain `net10.0` so their rules can be asserted headlessly - but it never constructs a
+view models are plain `net6.0` so their rules can be asserted headlessly - but it never constructs a
 window. XAML, binding resolution and the shell are not exercised by it, so a green run says nothing about
 the interface. If you change the UI, a build is the minimum and a screenshot is better.
 

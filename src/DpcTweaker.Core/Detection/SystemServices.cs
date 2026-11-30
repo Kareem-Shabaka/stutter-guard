@@ -139,10 +139,10 @@ public sealed class HardwareFacts
 public static class ServiceScanner
 {
     private const string Script = """
-        $list = foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue)) {
-            [ordered]@{ n = [string]$s.Name; d = [string]$s.DisplayName; st = [string]$s.State; a = [string]$s.StartName; p = [string]$s.PathName; ds = [string]$s.Description }
+        $list = foreach ($s in @(Get-WmiObject Win32_Service -ErrorAction Stop)) {
+            @{ n = [string]$s.Name; d = [string]$s.DisplayName; st = [string]$s.State; a = [string]$s.StartName; p = [string]$s.PathName; ds = [string]$s.Description }
         }
-        @{ s = @($list) } | ConvertTo-Json -Compress -Depth 4
+        ConvertTo-SgJson @{ s = @($list) }
         """;
 
     public static List<ServiceInfo> Scan()
