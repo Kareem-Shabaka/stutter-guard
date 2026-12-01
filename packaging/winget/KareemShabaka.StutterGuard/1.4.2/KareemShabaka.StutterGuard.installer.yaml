@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+
+PackageIdentifier: KareemShabaka.StutterGuard
+PackageVersion: 1.4.2
+InstallerType: portable
+Commands:
+  - stutterguard
+ElevationRequirement: elevationRequired
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Kareem-Shabaka/stutter-guard/releases/download/v1.4.2/StutterGuard.exe
+    InstallerSha256: 2CB8DBFB8C7F58B32A5DE701AC0C0CD419CF5FF24696B027B68F81AA6F2CE2F1
+ManifestType: installer
+ManifestVersion: 1.9.0

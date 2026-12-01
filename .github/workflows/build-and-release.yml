@@ -13,29 +13,28 @@ on:
       - master
   workflow_dispatch:
 
+# Default deny: every job is read-only unless it widens the scope itself.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '10.0.x'
 
-      # The reporting address is provisioned here from repository secrets and written to BuildSecrets.props,
-      # which is git-ignored. It therefore never enters the source tree, where a public-repository scanner
-      # would find it: that is exactly how two earlier webhook URLs were discovered and deleted by Discord on
-      # 2026-11-15. A fork or a plain push without the secrets provisions nothing, and the app asks the user
-      # for an address at first use instead.
+      # Reporting endpoints are provisioned from repository secrets into git-ignored BuildSecrets.props
+      # so they never enter the source tree. Forks or pushes without secrets build cleanly and save
+      # reports locally.
       - name: Provision reporting address (optional)
         shell: pwsh
         env:
@@ -108,12 +107,6 @@ jobs:
       # is about to upload. A hand-maintained checksum in the repository drifts the moment a new
       # release is cut, and then it describes a file nobody can download.
       # After signing and verification, never before: an artifact uploaded earlier would be the unsigned file.
-      - name: Upload Build Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: StutterGuard-x64
-          path: publish/StutterGuard.exe
-          if-no-files-found: error
       - name: Write the download checksum
         shell: pwsh
         run: |
@@ -121,9 +114,31 @@ jobs:
           "$h  StutterGuard.exe" | Set-Content -Path publish/StutterGuard.exe.sha256 -NoNewline
           Get-Content publish/StutterGuard.exe.sha256
 
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: StutterGuard-x64
+          path: |
+            publish/StutterGuard.exe
+            publish/StutterGuard.exe.sha256
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: StutterGuard-x64
+          path: publish
+
       - name: Create Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             publish/StutterGuard.exe

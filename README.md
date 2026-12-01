@@ -296,6 +296,7 @@ docs/                  measurement method, architecture, release notes
 ```
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) - build, test, and the `Evidence` / `TweakCost` contract.
+- [SECURITY.md](SECURITY.md) - private disclosure and security model.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - the transaction shape and why it is built that way.
 - [docs/MEASUREMENT.md](docs/MEASUREMENT.md) - every figure above, its method, and its limits.
 
