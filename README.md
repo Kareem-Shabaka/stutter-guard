@@ -22,7 +22,7 @@ runs, so you can revert all of it, even from Safe Mode.**
 [![Support on Patreon](https://img.shields.io/badge/Support%20on-Patreon-FF424D?style=for-the-badge&logo=patreon&logoColor=white)](https://patreon.com/StutterGuard)
 [![Watch 48s Overview](https://img.shields.io/badge/Watch-48s%20Overview-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/hSQf3agqU3s)
 
-This fork's `windows-legacy` branch targets Windows 7 SP1, 8.0 and 8.1 x64.
+This fork's `windows-legacy` branch adds support for older x64 Windows while retaining the Windows 10/11 paths. Windows 8.0 is experimental.
 It preserves the WPF layout with classic system controls and ships as one self-contained `StutterGuard.exe`.
 No installer, account or separate .NET 6 installation is required. Screenshots below are from the upstream Fluent UI.
 
@@ -163,9 +163,10 @@ The PowerShell 2 fallback requires the .NET Framework 3.5 Windows feature (calle
 
 | Windows (x64) | Runtime verification |
 | :--- | :--- |
-| 8.1 | Standalone EXE launched and completed a read-only scan on Windows Embedded 8.1 Industry Enterprise (build 9600). Read-only WMI and JSON fallbacks also ran in a PowerShell 2 session. No live tweaks were applied. |
-| 7 SP1 | Not yet tested. |
-| 8.0 | Not yet tested; Windows 8.0 was not on Microsoft's .NET 6 support list. |
+| 8.1 | The `1.4.2-legacy.2` standalone EXE launched and completed a read-only scan on Windows Embedded 8.1 Industry Enterprise (build 9600). No live tweaks were applied. |
+| 7 SP1 | Version-specific rules tested with simulated profiles; standalone EXE not tested on this OS. |
+| 8.0 | Version-specific rules tested with simulated profiles; standalone EXE not tested, and Windows 8.0 was not on Microsoft's .NET 6 support list. |
+| 10 / 11 | Version-specific rules tested with simulated profiles; standalone EXE not retested on these OS versions for `1.4.2-legacy.2`. |
 
 ---
 
@@ -259,7 +260,9 @@ the buttons say so and the report is saved to a file instead.
 
 **Windows 10 or 11?**
 Use the [upstream build](https://github.com/Kareem-Shabaka/stutter-guard/releases) for modern Windows.
-On Windows 7, network property changes may need a manual restart; CPU Set data and other modern Windows-only APIs are unavailable.
+On Windows 7–8.1, the tuned plan copies High Performance (or Balanced if High Performance is unavailable). The app checks settings against that plan before writing, and driver property changes take effect after a Windows restart. Fast Startup and the full RSS range are not offered on Windows 7; Windows 8/8.1 only offer RSS placement for a driver exposing the required controls. Legacy MSI changes are opt-in and require a driver-provided MSI value. The modern service-default catalog is not used to reset legacy service defaults.
+
+See [`patches/README.md`](patches/README.md) for the fork's patch series and how to replay it over upstream `main`.
 
 ---
 

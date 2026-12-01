@@ -1,6 +1,7 @@
 namespace DpcTweaker.Core.Tweaks;
 
 using DpcTweaker.Core.Infra;
+using DpcTweaker.Core.Detection;
 
 /// <summary>
 /// "Allow the computer to turn off this device to save power", for every device:
@@ -14,11 +15,14 @@ public static class DevicePower
 
     private static string Header => $"$dir = {PowerShellBridge.Quote(Paths.DevicePowerDir)}\n$backup = {PowerShellBridge.Quote(BackupCsv)}\n";
 
-    public static string ApplyScript => Header + """
+    public static string ApplyScript => BuildApplyScript(Detector.ReadWindows());
+
+    internal static string BuildApplyScript(WindowsInfo windows) => Header +
+        (windows.IsLegacy ? "$legacy = $true\n" : "$legacy = $false\n") + """
         $ErrorActionPreference = 'SilentlyContinue'
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
         $changed = 0; $already = 0; $failed = 0; $bk = @()
-        $wmi = @(Get-WmiObject -Namespace root\wmi -Class MSPower_DeviceEnable)
+        $wmi = @(Get-WmiObject -Namespace root\wmi -Class MSPower_DeviceEnable -ErrorAction $(if ($legacy) { 'Stop' } else { 'SilentlyContinue' }))
         foreach ($d in $wmi) {
             if ($d.Enable -eq $false) { $already++; continue }
             try {
@@ -28,7 +32,10 @@ public static class DevicePower
             } catch { $failed++ }
         }
         $nicClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
-        $guids = if (Get-Command Get-NetAdapter -ErrorAction SilentlyContinue) {
+        $guids = if ($legacy) {
+            # Legacy drivers do not agree on PnPCapabilities; only use their exposed WMI switch.
+            @()
+        } elseif (Get-Command Get-NetAdapter -ErrorAction SilentlyContinue) {
             Get-NetAdapter -Physical | ForEach-Object { [string]$_.InterfaceGuid }
         } else {
             Get-WmiObject Win32_NetworkAdapter -Filter 'PhysicalAdapter = TRUE' | ForEach-Object { $_.GUID }
@@ -92,8 +99,19 @@ public static class DevicePower
         ConvertTo-SgJson @{ total = $w.Count; allowed = @($w | Where-Object { $_.Enable -eq $true }).Count }
         """;
 
+    internal static string? NotApplicable(WindowsInfo windows, int? devices) => windows.IsLegacy && devices is not > 0
+        ? "No device on this Windows version exposes the WMI power switch, or WMI could not be read." : null;
+
+    internal static void CheckAvailable()
+    {
+        var windows = Detector.ReadWindows();
+        if (windows.IsLegacy && NotApplicable(windows, Query(force: true)?.Total) is { } reason)
+            throw new InvalidOperationException(reason);
+    }
+
     public static (int Changed, int Already, int Failed, int Total) ApplyNow()
     {
+        CheckAvailable();
         var r = PowerShellBridge.RunJson(ApplyScript, 180_000);
         var result = ((int)(r.Num("changed") ?? 0), (int)(r.Num("already") ?? 0), (int)(r.Num("failed") ?? 0), (int)(r.Num("total") ?? 0));
         Log.Info($"Device power saving: {result.Item1} unticked, {result.Item2} already off, {result.Item3} failed, {result.Item4} devices with the box");

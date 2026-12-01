@@ -183,6 +183,13 @@ public sealed class TweakEngine
 
     private TweakContext NewContext() => new(Journal, () => _sessionBackup ??= BackupSet.Create());
 
+    private static void CheckApplicable(ITweak tweak)
+    {
+        var state = tweak.Detect();
+        if (state.Status is TweakStatus.NotApplicable or TweakStatus.Unknown)
+            throw new InvalidOperationException(state.Note ?? "This setting could not be verified on this PC.");
+    }
+
     /// <summary>Saves a new benchmark and rebuilds the plan.</summary>
     public void SetBench(BenchResult? bench)
     {
@@ -228,6 +235,7 @@ public sealed class TweakEngine
                 {
                     // Each RecordOriginal writes journal.json before it touches the system; a failed
                     // WAL write throws here, so the tweak aborts without changing anything.
+                    CheckApplicable(t);
                     t.Apply(ctx);
                     Journal.MarkApplied(t.Info.Id);
                     _lastErrors.Remove(t.Info.Id);
@@ -346,6 +354,7 @@ public sealed class TweakEngine
             {
                 try
                 {
+                    CheckApplicable(t);
                     t.Apply(ctx);
                     Journal.MarkApplied(t.Info.Id);
                     _lastErrors.Remove(t.Info.Id);

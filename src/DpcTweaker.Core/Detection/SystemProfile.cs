@@ -8,6 +8,11 @@ public enum FormFactor { Desktop, Laptop }
 public sealed record WindowsInfo(string ProductName, string DisplayVersion, int Build, int Ubr, string Edition)
 {
     public bool IsWindows11 => Build >= 22000;
+    public bool IsLegacy => Build < 10240;
+    public bool SupportsFastStartup => Build >= 9200;
+    public bool SupportsUsb3LinkPower => Build >= 9200;
+    public bool SupportsRssRange => Build >= 9200;
+    public bool SupportsUltimatePlan => Build >= 17134;
 
     /// <summary>GlobalTimerResolutionRequests exists on Windows 11 and Server 2022 (build 20348) and later.</summary>
     public bool SupportsGlobalTimer => Build >= 20348;

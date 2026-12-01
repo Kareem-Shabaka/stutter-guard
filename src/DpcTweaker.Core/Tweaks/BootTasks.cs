@@ -52,12 +52,16 @@ public sealed class DevicePowerTaskTweak : TweakBase
     public const string TaskName = "Device power saving off";
     public static string TaskPath => TaskSched.FullPath(TaskName);
 
-    public DevicePowerTaskTweak(Journal journal) : base(new TweakInfo
+    private readonly WindowsInfo _windows;
+
+    public DevicePowerTaskTweak(Journal journal, WindowsInfo windows) : base(new TweakInfo
     {
         Id = "boot.device-power",
         Module = "Boot tasks",
         Title = "Device power saving off, at every boot",
-        What = "Unticks \"Allow the computer to turn off this device to save power\" on every device (WMI MSPower_DeviceEnable) and sets PnPCapabilities = 24 on physical network adapters. A SYSTEM task re-applies it 30 s after every boot, because Windows re-ticks the box whenever a device is re-plugged or its driver reinstalls.",
+        What = "Unticks \"Allow the computer to turn off this device to save power\" for devices exposing the WMI switch. " +
+            (windows.IsLegacy ? "Legacy network driver registry values are left untouched. " : "Also sets PnPCapabilities = 24 on physical network adapters. ") +
+            "A SYSTEM task re-applies it 30 s after every boot.",
         Why = "An idle device is usually put into a low-power state - D3hot for a PCI function, USB selective suspend for a port - and coming back to D0 is on the interrupt path: the device cannot signal or service work until Windows has powered it again. Turning those transitions off removes that step from the first interrupt after an idle period. Microsoft documents the device power states and the wake requirement; what the wake costs on a given PC is what the project's cold-wake probe measures, so this row claims the mechanism rather than a number.",
         Cost = "A little idle power.",
         CanBreak = "Nothing known. \"Allow this device to wake the computer\" is left as it is.",
@@ -65,15 +69,19 @@ public sealed class DevicePowerTaskTweak : TweakBase
         CostClass = TweakCost.Small,
         Risk = Risk.Low,
     }, journal)
-    { }
+    { _windows = windows; }
 
     /// <summary>The user's own task for the same job, e.g. \NoDevicePowerSave running a script.</summary>
     internal static readonly Regex Equivalent = new(@"MSPower_DeviceEnable|device.?power|power.?sav|PnPCapabilities", RegexOptions.IgnoreCase);
 
     protected override Probe Read()
     {
-        var task = TaskSched.Query(TaskPath);
         var devices = DevicePower.Query();
+        string? unavailable = DevicePower.NotApplicable(_windows, devices?.Total);
+        if (unavailable is not null) return new Probe(false, "unavailable", "task at boot", unavailable);
+        TaskSched.ListAll();
+        if (TaskSched.LastListError is { } error) return new Probe(false, "unavailable", "task at boot", error);
+        var task = TaskSched.Query(TaskPath);
         string taskText = task.Exists ? $"task {task.State}{(task.LastRun is null ? "" : ", last run " + task.LastRun.Value.ToString("g", CultureInfo.CurrentCulture))}" : "no task";
         string devText = devices is null ? "device count unknown" : $"{devices.Value.Allowed} of {devices.Value.Total} devices still allowed to power down";
         bool devicesOff = devices is null || devices.Value.Allowed == 0;
@@ -89,6 +97,7 @@ public sealed class DevicePowerTaskTweak : TweakBase
 
     public override void Apply(TweakContext ctx)
     {
+        DevicePower.CheckAvailable();
         Installer.EnsureAppExe(ctx, Info.Id);
         ctx.Backup.CopyFile(DevicePower.BackupCsv, "device-power-backup-before.csv");
         ctx.Journal.RecordOriginal(Info.Id, "devicepower", "devices", true, null, null);
@@ -166,9 +175,12 @@ public sealed class TimerTaskTweak : TweakBase
 
     protected override Probe Read()
     {
+        var res = Kernel.TimerResolution();
+        if (res is null) return new Probe(false, "?", Args, "Windows did not report timer capabilities.");
+        TaskSched.ListAll();
+        if (TaskSched.LastListError is { } error) return new Probe(false, "unavailable", Args, error);
         var task = TaskSched.Query(TaskPath);
         bool running = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Paths.TimerExeName)).Length > 0;
-        var res = Kernel.TimerResolution();
         string live = res is null ? "?" : (res.Value.Current / 10000.0).ToString("0.000", CultureInfo.InvariantCulture) + " ms";
         bool argsMatch = ArgumentsMatch(task.Xml, Args);
         bool ok = task.Exists && task.Enabled && argsMatch && File.Exists(Paths.InstalledTimerExe);
@@ -221,7 +233,7 @@ public static class BootTasksModule
 {
     public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal, Func<AppOptions> options)
     {
-        yield return new DevicePowerTaskTweak(journal);
+        yield return new DevicePowerTaskTweak(journal, profile.Windows);
 
         yield return new RegistryValueTweak(new TweakInfo
         {

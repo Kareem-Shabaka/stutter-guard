@@ -17,8 +17,7 @@ public static class Agent
             switch (verb)
             {
                 case "device-power":
-                    DevicePower.ApplyNow();
-                    return 0;
+                    return DevicePower.ApplyNow().Failed == 0 ? 0 : 1;
                 case "restore-device-power":
                     DevicePower.RestoreFromBackup();
                     return 0;

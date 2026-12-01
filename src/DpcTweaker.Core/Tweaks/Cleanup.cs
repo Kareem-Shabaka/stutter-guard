@@ -289,7 +289,8 @@ public static class ServicesModule
             bool exactMode = preset == CleanupPreset.WindowsDefault;
             // "Windows default" only puts back Windows' own services (and anything the app changed itself):
             // a third-party service's "default" is whatever the user chose when installing it.
-            bool allowed = !exactMode || svc.IsWindowsBinary || touched;
+            // The catalog's default start types are from modern Windows, not legacy service defaults.
+            bool allowed = !exactMode || (!profile.Windows.IsLegacy && (svc.IsWindowsBinary || touched));
             if (entry is not null && allowed && !entry.IsLocked && entry.Group != "peruser" &&
                 svc.Start is not (StartType.Boot or StartType.System or StartType.Unknown))
             {

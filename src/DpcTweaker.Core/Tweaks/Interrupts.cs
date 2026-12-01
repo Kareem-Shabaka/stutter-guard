@@ -111,7 +111,7 @@ public sealed class RssTweak : TweakBase
     /// <summary>Why nothing will be written, when the kept pin and an RSS range cannot both hold.</summary>
     public string? SkipReason { get; private set; }
 
-    public RssTweak(Assignment a, Journal journal) : base(new TweakInfo
+    public RssTweak(Assignment a, Journal journal, bool legacy = false) : base(new TweakInfo
     {
         Id = "rss." + (a.Device.NetCfgInstanceId ?? a.Device.InstanceId),
         Module = AffinityTweak.ModuleName,
@@ -158,6 +158,7 @@ public sealed class RssTweak : TweakBase
         _items.Add(("*RssBaseProcNumber", rss.BaseProcNumber.ToString(CultureInfo.InvariantCulture)));
         _items.Add(("*MaxRssProcessors", rss.NumProcessors.ToString(CultureInfo.InvariantCulture)));
         _items.Add(("*RssMaxProcNumber", rss.MaxProcNumber.ToString(CultureInfo.InvariantCulture)));
+        if (legacy) _items.Add(("*RssMaxProcGroup", "0")); // legacy placement is only offered for a single processor group
         Info = Info with { What = DescribeWritten(d, wanted, rss, queues) };
     }
 
@@ -233,8 +234,9 @@ public sealed class MsiTweak : TweakBase
 {
     public const string GroupName = "MSI mode";
     private readonly PciDevice _d;
+    private readonly bool _legacy;
 
-    public MsiTweak(PciDevice d, Journal journal, bool safeClass, bool storage, bool allMode) : base(new TweakInfo
+    public MsiTweak(PciDevice d, Journal journal, bool safeClass, bool storage, bool allMode, bool legacy) : base(new TweakInfo
     {
         Id = "msi." + d.InstanceId,
         Module = AffinityTweak.ModuleName,
@@ -254,10 +256,11 @@ public sealed class MsiTweak : TweakBase
         CostClass = safeClass ? TweakCost.Free : TweakCost.Small,
         Risk = storage ? Risk.High : safeClass ? Risk.Low : Risk.Medium,
         NeedsReboot = true,
-        DefaultSelected = (safeClass || allMode) && !storage,
+        DefaultSelected = !legacy && (safeClass || allMode) && !storage,
     }, journal)
     {
         _d = d;
+        _legacy = legacy;
     }
 
     public static bool IsSafeClass(PciDevice d) =>
@@ -267,6 +270,9 @@ public sealed class MsiTweak : TweakBase
     {
         if (!_d.SupportsMsi) return new Probe(false, "line-based", "MSI", "The hardware doesn't support MSI.");
         uint? v = RegistryOps.ReadDword(_d.MsiKey, "MSISupported");
+        if (_legacy && (v is null || CfgMgr.Locate(_d.InstanceId) is not uint dn
+            || (CfgMgr.Status(dn).Status & CfgMgr.DN_STARTED) == 0))
+            return new Probe(false, "unavailable", "MSI", "The running legacy driver does not expose a usable MSI setting.");
         string cur = v == 1 ? "MSI (MSISupported 1)" : v is null ? "line-based (no MSISupported value)" : $"line-based (MSISupported {v})";
         return new Probe(v == 1, cur, "MSI (MSISupported 1)");
     }
@@ -337,6 +343,11 @@ public sealed class LeftoverAffinityTweak : TweakBase
 
 public static class InterruptsModule
 {
+    private static bool SupportsRssPlacement(SystemProfile profile, PciDevice device) =>
+        profile.Windows.SupportsRssRange && device.ClassKey is not null && device.RssCapable
+        && (!profile.Windows.IsLegacy || new[] { "*RssBaseProcNumber", "*MaxRssProcessors", "*RssMaxProcNumber", "*RssMaxProcGroup" }
+            .All(name => RegistryOps.KeyExists(device.ClassKey + @"\Ndi\params\" + name)));
+
     /// <summary>Live read of an adapter's RSS keywords, for a revert-only leftover row.</summary>
     private static Probe RssLeftoverProbe(PciDevice? d)
     {
@@ -354,14 +365,16 @@ public static class InterruptsModule
     }
     public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal, AppOptions options, AffinityPlan plan)
     {
+        var rssAssignments = plan.Applicable
+            ? plan.Assignments.Where(a => a.Role == DeviceRole.Network && SupportsRssPlacement(profile, a.Device)).ToList()
+            : new List<Assignment>();
         if (plan.Applicable)
         {
             foreach (var a in plan.Assignments)
             {
                 yield return new AffinityTweak(a, journal);
-                if (a.Role == DeviceRole.Network && a.Device.ClassKey is not null && a.Device.RssCapable)
-                    yield return new RssTweak(a, journal);
             }
+            foreach (var a in rssAssignments) yield return new RssTweak(a, journal, profile.Windows.IsLegacy);
         }
 
         // Pins the app wrote earlier for devices that are no longer in the plan (disabled, failed, removed):
@@ -388,11 +401,8 @@ public static class InterruptsModule
         // RSS keywords the app wrote earlier, when this path no longer builds them (Balanced, or a CPU
         // whose game cores depend on parking). Revert-only, and it covers a gap: the leftover loop above
         // handled "irq." only, so an applied rss.* row vanished from the list with its value still live.
-        var plannedRss = plan.Applicable
-            ? plan.Assignments.Where(a => a.Role == DeviceRole.Network && a.Device.ClassKey is not null && a.Device.RssCapable)
-                              .Select(a => "rss." + (a.Device.NetCfgInstanceId ?? a.Device.InstanceId))
-                              .ToHashSet(StringComparer.OrdinalIgnoreCase)
-            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var plannedRss = rssAssignments.Select(a => "rss." + (a.Device.NetCfgInstanceId ?? a.Device.InstanceId))
+                                       .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (string id in journal.TweakIds().Where(i => i.StartsWith("rss.", StringComparison.OrdinalIgnoreCase) && !plannedRss.Contains(i)))
         {
             if (!Touched(id)) continue;
@@ -403,7 +413,7 @@ public static class InterruptsModule
             yield return new LeftoverTweak(
                 LeftoverTweak.MakeInfo(id, AffinityTweak.ModuleName,
                     $"{dev?.Name ?? suffix}: receive queues set earlier, no longer planned",
-                    "The app set this adapter's RSS keywords earlier. This path does not place device interrupts, so the row is here to put the keywords back.",
+                    "The app set this adapter's RSS keywords earlier. This Windows version, driver or plan does not offer RSS placement now. Revert restores the old values.",
                     group: AffinityTweak.GroupName, needsReboot: true),
                 journal, () => RssLeftoverProbe(dev));
         }
@@ -411,14 +421,22 @@ public static class InterruptsModule
         foreach (var d in profile.Devices.Where(d => d.SupportsMsi && (d.Started && d.Problem == 0 || Touched("msi." + d.InstanceId)))
                      .OrderBy(d => MsiTweak.IsSafeClass(d) ? 0 : 1).ThenBy(d => d.Name))
         {
-            bool safe = MsiTweak.IsSafeClass(d);
+            bool safe = MsiTweak.IsSafeClass(d) && !profile.Windows.IsLegacy;
             bool storage = d.Kind == PciKind.Storage;
             string id = "msi." + d.InstanceId;
-            bool alreadyMsi = RegistryOps.ReadDword(d.MsiKey, "MSISupported") == 1;
+            uint? msi = RegistryOps.ReadDword(d.MsiKey, "MSISupported");
+            bool alreadyMsi = msi == 1;
             bool touched = Touched(id);
+            if (profile.Windows.IsLegacy && (msi is null || !d.Started || d.Problem != 0))
+            {
+                if (touched) yield return new LeftoverTweak(LeftoverTweak.MakeInfo(id, AffinityTweak.ModuleName,
+                    d.Name + ": MSI set earlier", "This legacy driver no longer exposes a usable MSI setting. Revert restores the recorded value.",
+                    group: MsiTweak.GroupName, needsReboot: true), journal, () => new Probe(true, "set earlier", "restore original"));
+                continue;
+            }
             if (alreadyMsi && !touched) continue;            // nothing to do: the driver already uses MSI
             if (!safe && options.Msi != MsiMode.All && !touched) continue;
-            yield return new MsiTweak(d, journal, safe, storage, options.Msi == MsiMode.All);
+            yield return new MsiTweak(d, journal, safe, storage, options.Msi == MsiMode.All, profile.Windows.IsLegacy);
         }
     }
 }

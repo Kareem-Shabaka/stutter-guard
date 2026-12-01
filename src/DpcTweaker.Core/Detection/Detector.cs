@@ -171,10 +171,11 @@ public static class Detector
         return (FormFactor.Desktop, "Desktop (no clear chassis type): " + ev);
     }
 
-    private static WindowsInfo ReadWindows()
+    internal static WindowsInfo ReadWindows()
     {
         const string k = @"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-        int.TryParse(RegistryOps.ReadString(k, "CurrentBuildNumber"), out int build);
+        if (!int.TryParse(RegistryOps.ReadString(k, "CurrentBuildNumber"), out int build) || build <= 0)
+            build = Environment.OSVersion.Version.Build;
         int ubr = (int)(RegistryOps.ReadDword(k, "UBR") ?? 0);
         return new WindowsInfo(
             RegistryOps.ReadString(k, "ProductName") ?? "Windows",

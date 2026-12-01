@@ -98,9 +98,9 @@ public static class AmdGpuKeys
             string ver = gpu.DriverVersion ?? "?";
 
             Func<string?> NotRead(string name) => () =>
-                gpu.DriverKeyScan is { } scan && scan.TryGetValue(name, out bool found) && !found
-                    ? $"Your driver ({driverName} {ver}) never reads {name}, so it would do nothing."
-                    : null;
+                gpu.DriverKeyScan is { } scan && scan.TryGetValue(name, out bool found)
+                    ? found ? null : $"Your driver ({driverName} {ver}) never reads {name}, so it would do nothing."
+                    : profile.Windows.IsLegacy ? $"Could not verify {name} in this legacy AMD driver." : null;
 
             foreach (var k in AmdGpuKeys.Keys)
             {
@@ -137,7 +137,8 @@ public static class AmdGpuKeys
                 Risk = Risk.Low,
                 NeedsReboot = true,
                 DefaultSelected = !gpu.IsIntegrated,
-            }, journal, gpu.ClassKeyPath, FamsKey, RegistryValueKind.DWord, null);
+            }, journal, gpu.ClassKeyPath, FamsKey, RegistryValueKind.DWord, null,
+                profile.Windows.IsLegacy ? NotRead(FamsKey) : null);
 
             yield return new RegistryValueTweak(new TweakInfo
             {
@@ -153,7 +154,8 @@ public static class AmdGpuKeys
                 Risk = Risk.Low,
                 NeedsReboot = false,
                 DefaultSelected = false,
-            }, journal, gpu.ClassKeyPath, StutterModeKey, RegistryValueKind.DWord, StutterModeInstallerValue);
+            }, journal, gpu.ClassKeyPath, StutterModeKey, RegistryValueKind.DWord, StutterModeInstallerValue,
+                () => profile.Windows.IsLegacy ? "This installer value was measured only on a modern AMD driver." : null);
         }
     }
 

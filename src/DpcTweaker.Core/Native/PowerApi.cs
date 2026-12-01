@@ -55,6 +55,9 @@ public static class PowerApi
     [DllImport("powrprof.dll")]
     private static extern uint PowerDeterminePlatformRoleEx(uint version);
 
+    [DllImport("powrprof.dll")]
+    private static extern uint PowerDeterminePlatformRole();
+
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr hMem);
 
@@ -137,7 +140,7 @@ public static class PowerApi
     {
         uint rc = PowerDuplicateScheme(IntPtr.Zero, ref source, out IntPtr p);
         if (rc != ERROR_SUCCESS)
-            throw new InvalidOperationException($"Windows refused to create the plan (error {rc}). Modern Standby laptops block extra plans.");
+            throw new InvalidOperationException($"Windows refused to duplicate power plan {source} (error {rc}).");
         return TakeGuid(p);
     }
 
@@ -151,6 +154,6 @@ public static class PowerApi
     public static int PlatformRole()
     {
         try { return (int)PowerDeterminePlatformRoleEx(2); }
-        catch { return 0; }
+        catch (EntryPointNotFoundException) { return (int)PowerDeterminePlatformRole(); }
     }
 }
