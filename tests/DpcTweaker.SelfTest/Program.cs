@@ -5472,6 +5472,145 @@ Console.WriteLine("PowerShell bridge: a script on disk, not base64 on a command 
     Check("a failing script leaves no temporary file either",
         Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1").Length == 0);
 }
+Console.WriteLine("Row density: the needs-attention filter hides work already done, and nothing else");
+{
+    // Audit item 7: a reader scanning a long tab wants to see only what still needs them. The filter is
+    // a way of looking at the list, never a change to it, so the tests check both halves: the visible
+    // rows, and the rows / ticks / summary the buttons actually use.
+    string dir = Path.Combine(Path.GetTempPath(), "dpc-filter-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string savedDir = Paths.DataDir;
+    Paths.DataDir = dir;
+    try
+    {
+        var j = new Journal(Path.Combine(dir, "journal.json"));
+        var topo = Topo(Enumerable.Range(0, 16).Select(c => (new[] { c * 2, c * 2 + 1 }, (byte)0)),
+            new[] { (0x0000FFFFUL, 96u << 20), (0xFFFF0000UL, 32u << 20) });
+        var profile = new SystemProfile
+        {
+            Windows = new WindowsInfo("Windows 11 Pro", "26H2", 26300, 9711, "Professional"),
+            CpuName = "AMD Ryzen 9 9950X3D 16-Core Processor", CpuVendor = "AMD", Cpu = topo,
+            FormFactor = FormFactor.Desktop, FormFactorEvidence = "",
+            Gpus = Array.Empty<GpuInfo>(), Security = new SecurityInfo(0, false, false), Software = new SoftwareInfo(),
+            Devices = DesktopDevices(),
+        };
+        var engine = new TweakEngine(profile, j);
+        engine.SetOptions(engine.Options.With(o =>
+        {
+            o.PlanTarget = PlanTargetKind.TunedUltimate;
+            o.PowerProfile = PowerProfileKind.Full;
+        }));
+
+        var main = new MainViewModel(new FakeUiHost());
+        var power = main.Pages.OfType<ModulePageViewModel>().First(p => p.Module == "Power");
+        power.Load(engine, carryTicks: false);
+
+        var rows = power.Rows;
+        Check("the filter starts off, so the tab looks exactly as it did before", !power.ShowNeedsAttentionOnly);
+        Check("the Power tab has rows to filter", rows.Count >= 6, rows.Count.ToString());
+        Check("with the filter off the list shows every row",
+            power.VisibleItems.OfType<TweakRowViewModel>().Count() == rows.Count);
+        Check("...and the label says Everything", power.FilterSummary.StartsWith("Everything", StringComparison.Ordinal), power.FilterSummary);
+
+        // ---- normal case: a tab with a mix of clean and needing-attention rows ----
+        // Deliberately one of each status the filter claims to keep, plus the one it claims to hide.
+        var mixed = new[]
+        {
+            TweakStatus.NotApplied, TweakStatus.Applied, TweakStatus.Drifted,
+            TweakStatus.NotEffective, TweakStatus.Failed, TweakStatus.Applied,
+        };
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var s = i < mixed.Length ? mixed[i] : TweakStatus.Applied;
+            rows[i].Update(new TweakState(s, "now", "planned"));
+        }
+        Check("four of the six sample statuses need attention", power.NeedsAttentionCount == 4, power.NeedsAttentionCount.ToString());
+
+        power.ShowNeedsAttentionOnly = true;
+        var shown = power.VisibleItems.OfType<TweakRowViewModel>().ToList();
+        Check("the filter keeps only the rows that need attention", shown.Count == 4, shown.Count.ToString());
+        Check("...an already-applied row is hidden", !shown.Contains(rows[1]));
+        Check("...a not-applied row stays", shown.Contains(rows[0]));
+        Check("...a drifted row stays", shown.Contains(rows[2]));
+        Check("...a not-effective row stays", shown.Contains(rows[3]));
+        Check("...a failed row stays", shown.Contains(rows[4]));
+        Check("...and every listed row really does need attention",
+            shown.All(r => r.NeedsWork || r.Status == TweakStatus.NotEffective),
+            string.Join(", ", shown.Select(r => r.Status.ToString())));
+        Check("the full row list is not shortened by the filter", power.Rows.Count == rows.Count,
+            power.Rows.Count + " vs " + rows.Count);
+        Check("the label names the filtered view and its count",
+            power.FilterSummary.StartsWith("Needs attention (4 of ", StringComparison.Ordinal), power.FilterSummary);
+        Check("the empty state stays hidden while rows match", !power.HasAttentionEmptyState);
+        // A filtered section must not leave its header behind with nothing under it.
+        bool everyHeaderHasARow = true;
+        for (int i = 0; i < power.VisibleItems.Count; i++)
+        {
+            if (power.VisibleItems[i] is not GroupHeaderViewModel) continue;
+            if (i + 1 >= power.VisibleItems.Count || power.VisibleItems[i + 1] is not TweakRowViewModel)
+            {
+                everyHeaderHasARow = false;
+                break;
+            }
+        }
+        Check("no group header is left with nothing under it", everyHeaderHasARow);
+
+        power.ShowNeedsAttentionOnly = false;
+        Check("turning it off restores every row",
+            power.VisibleItems.OfType<TweakRowViewModel>().Count() == rows.Count);
+        Check("...and every group header",
+            power.VisibleItems.OfType<GroupHeaderViewModel>().Count() == power.Items.OfType<GroupHeaderViewModel>().Count());
+
+        // ---- boundary case: nothing needs attention ----
+        foreach (var r in rows) r.Update(new TweakState(TweakStatus.Applied, "now", "planned"));
+        Check("a fully applied tab needs nothing", power.NeedsAttentionCount == 0, power.NeedsAttentionCount.ToString());
+        Check("the empty state is hidden while the filter is off", !power.HasAttentionEmptyState);
+        Check("a clean tab still lists all its rows when the filter is off",
+            power.VisibleItems.OfType<TweakRowViewModel>().Count() == rows.Count);
+
+        power.ShowNeedsAttentionOnly = true;
+        Check("with the filter on and nothing to show, no row is listed",
+            power.VisibleItems.OfType<TweakRowViewModel>().Count() == 0);
+        Check("...no orphan group header is listed either",
+            power.VisibleItems.OfType<GroupHeaderViewModel>().Count() == 0);
+        Check("...and the empty-state flag is set so the page can explain the blank list", power.HasAttentionEmptyState);
+
+        power.ShowNeedsAttentionOnly = false;
+        Check("turning the filter off clears the empty state", !power.HasAttentionEmptyState);
+
+        // ---- safety case: a view toggle must not touch a tick or the apply plan ----
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var s = i < mixed.Length ? mixed[i] : TweakStatus.Applied;
+            rows[i].Update(new TweakState(s, "now", "planned"));
+        }
+        power.RecomputeSelectionSummary();
+        var ticksBefore = rows.Select(r => (r.Info.Id, r.IsSelected)).ToList();
+        string summaryBefore = power.SelectionSummary;
+        string previewBefore = power.SelectionPreview;
+        int selectedNeedingWorkBefore = rows.Count(r => r.IsSelected && r.IsApplicable && r.NeedsWork);
+
+        power.ShowNeedsAttentionOnly = true;
+        power.ShowNeedsAttentionOnly = false;
+
+        Check("toggling the filter changes no tick",
+            ticksBefore.SequenceEqual(rows.Select(r => (r.Info.Id, r.IsSelected))),
+            string.Join(", ", ticksBefore.Where(t => rows.First(r => r.Info.Id == t.Id).IsSelected != t.IsSelected).Select(t => t.Id)));
+        Check("...no row leaves the list the buttons read",
+            power.Rows.Count == rows.Count && power.Items.OfType<TweakRowViewModel>().Count() == rows.Count);
+        Check("...Apply selected would still act on the same number of rows",
+            rows.Count(r => r.IsSelected && r.IsApplicable && r.NeedsWork) == selectedNeedingWorkBefore,
+            selectedNeedingWorkBefore + " -> " + rows.Count(r => r.IsSelected && r.IsApplicable && r.NeedsWork));
+        power.RecomputeSelectionSummary();
+        Check("...and the selection summary is unchanged", power.SelectionSummary == summaryBefore, power.SelectionSummary);
+        Check("...and so is the preview of what would be applied", power.SelectionPreview == previewBefore);
+    }
+    finally
+    {
+        Paths.DataDir = savedDir;
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
 Console.WriteLine($"{passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;
 /// <summary>
