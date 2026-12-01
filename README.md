@@ -4,7 +4,7 @@
 [![.NET 10.0](https://img.shields.io/badge/.NET-10.0%20(LTS)-purple.svg)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078d4.svg)](https://microsoft.com/windows)
 [![Version](https://img.shields.io/badge/Version-1.4.2-brightgreen.svg)](https://github.com/Kareem-Shabaka/stutter-guard/releases)
-[![Tests](https://img.shields.io/badge/self--tests-1%2C537%20passing-success.svg)](tests/DpcTweaker.SelfTest)
+[![Tests](https://img.shields.io/badge/self--tests-1%2C599%20passing-success.svg)](tests/DpcTweaker.SelfTest)
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Kareem-Shabaka)
 [![Patreon](https://img.shields.io/badge/Patreon-Support-FF424D?logo=patreon&logoColor=white)](https://patreon.com/StutterGuard)
 [![YouTube](https://img.shields.io/badge/YouTube-48s%20Overview-FF0000?logo=youtube&logoColor=white)](https://youtu.be/hSQf3agqU3s)

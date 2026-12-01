@@ -56,11 +56,20 @@ public static class Recommendations
             new[]
             {
                 "WinUtil is a free, open-source Windows cleanup tool. It is not part of this app and changes a lot at once, so use its Standard preset only.",
-                "Open PowerShell as administrator and run:  irm \"https://christitus.com/win\" | iex",
+                "Read the script first at https://github.com/ChrisTitusTech/winutil, then run it the way that page documents.",
                 "Accept its restore point. In Tweaks, pick Standard. Leave the Updates tab on Default. Skip any Advanced tweak that is not understood.",
                 "Then turn startup apps off (Settings > Apps > Startup) and restart, so the core benchmark and LatencyMon measure a quiet PC. Turn back on desired apps afterwards.",
             },
             new[] { new RecLink("WinUtil on GitHub", "https://github.com/ChrisTitusTech/winutil"), new RecLink("Startup apps settings", "ms-settings:startupapps") }));
+
+        list.Add(new Recommendation("usb-audio-share", "USB audio and input on separate controllers", "USB audio on an AM5 board",
+            new[]
+            {
+                "On X870E/AM5 boards with Realtek ALC4080 USB audio, the rear and front USB 2.0 ports often share the same root hub as the codec, so one controller carries both the audio stream and an input dongle (Issue #1, @DzmitryB).",
+                "A root hub raises one interrupt for every port on it, so both streams arrive through the same ISR and interrupt affinity cannot split them.",
+                "Move the input dongle to a rear USB 3.1/5G port: it normally belongs to a different controller, which puts HID and audio on distinct controllers and lets each take its own core.",
+            },
+            new[] { new RecLink("The report on Issue #1", "https://github.com/Kareem-Shabaka/stutter-guard/issues/1") }));
 
         var split = LassoRules.SplitFor(p, plan, o.GameCcd);
         if (p.ParkingDependentCpu && split is not null)

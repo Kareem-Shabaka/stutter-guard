@@ -471,7 +471,7 @@ dotnet build -c Release   →  0 Warning(s), 0 Error(s)
 | After Wave 13 (post-1.0.0 fixes, built as 1.1.0; first released in 1.2.0) | 971 |
 | After Wave 14 (catalogue, defaults, budgets, parking coupling, RSS alignment) | **1022** |
 | After the 1.4.0 pass (Balanced path, preset scope, class-1 power, leftovers) | 1438 |
-| After Wave 15 (v1.4.1-v1.4.2 + hardening, triage, and row-density filter) | **1,537** |
+| After Wave 15 (v1.4.1-v1.4.2 + LPE hardening, CI source build, triage, and row-density filter) | **1,599** |
 
 Every stage: `dotnet build -c Release` → **0 warnings, 0 errors**; `--selftest` → **0 failures**.
 

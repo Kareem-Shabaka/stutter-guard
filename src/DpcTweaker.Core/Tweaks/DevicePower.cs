@@ -5,7 +5,7 @@ using DpcTweaker.Core.Infra;
 /// <summary>
 /// "Allow the computer to turn off this device to save power", for every device:
 /// WMI MSPower_DeviceEnable plus PnPCapabilities = 24 on physical network adapters.
-/// Same logic as disable-device-powersave.ps1 (which ran on SHABAKA-B4 since Oct 12).
+/// Same logic as the earlier disable-device-powersave.ps1 script.
 /// "Allow this device to wake the computer" is never touched.
 /// </summary>
 public static class DevicePower

@@ -121,7 +121,7 @@ public sealed class TimerTaskTweak : TweakBase
         Id = "boot.timer",
         Module = "Boot tasks",
         Title = "Hold the timer at 0.5 ms from every logon",
-        What = "Installs DpcTimerRes.exe (the app's own 40 KB tool) and a logon task that starts it hidden, with no time limit and restart on failure. It asks Windows for the chosen resolution and tells Windows 11 not to drop that request just because it has no window.",
+        What = "Installs DpcTimerRes.exe (the app's own 6.6 KB tool) and a logon task that starts it hidden, with no time limit and restart on failure. It asks Windows for the chosen resolution and tells Windows 11 not to drop that request just because it has no window.",
         Why = "Mixed evidence. The desktop runs it; the keep-or-drop test (MK1 1% lows with it on vs off) is still open. LatencyMon showed the CCD1 spikes weren't caused by it.",
         Cost = "Doubles timer interrupts on every core. On laptops it also stops the CPU resting on battery.",
         CanBreak = "Nothing known. Needs \"Global timer requests\" on to apply system-wide.",
