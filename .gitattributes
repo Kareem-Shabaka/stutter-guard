@@ -12,6 +12,7 @@
 *.ps1     text eol=crlf
 *.json    text
 *.manifest text
+patches/*.patch -text -diff whitespace=-trailing-space
 
 # Binary: never diffed, never converted.
 *.exe   binary
