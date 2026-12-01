@@ -5827,6 +5827,324 @@ Console.WriteLine("Security #1: journal targets are validated and the data folde
         try { Directory.Delete(dataDir, true); } catch { }
     }
 }
+// ---------------------------------------------------------------- kernel ETW: pure analysis
+
+Console.WriteLine("Kernel ETW: PerfInfo payload parsing");
+{
+    const long F = 10_000_000; // 10 MHz QPC, so one microsecond is ten ticks.
+    const ulong Routine = 0xFFFFF80512345678UL;
+
+    byte[] Payload(int size, long initial, ulong routine)
+    {
+        var b = new byte[size];
+        if (size >= 8) BinaryPrimitives.WriteInt64LittleEndian(b.AsSpan(0), initial);
+        if (size >= 16) BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(8), routine);
+        return b;
+    }
+
+    bool Near(double a, double b) => Math.Abs(a - b) < 1e-9;
+
+    var dpc = Payload(16, 5_000_000, Routine);
+    bool parsed = EtwAnalyzer.TryParsePerfInfoPayload(68, dpc, 6, 5_000_050, F, out var dpcSample);
+    Check("DPC (68) parses", parsed && dpcSample.Kind == EtwEventKind.Dpc);
+    Check("DPC keeps start, end, routine and CPU exactly",
+        dpcSample.StartQpc == 5_000_000 && dpcSample.EndQpc == 5_000_050 &&
+        dpcSample.Routine == Routine && dpcSample.Cpu == 6,
+        $"{dpcSample.StartQpc}/{dpcSample.EndQpc}/{dpcSample.Routine:X}/{dpcSample.Cpu}");
+    Check("DPC duration is 5 us",
+        Near(EtwAnalyzer.DurationUs(dpcSample.StartQpc, dpcSample.EndQpc, F), 5.0),
+        EtwAnalyzer.DurationUs(dpcSample.StartQpc, dpcSample.EndQpc, F).ToString("0.###"));
+    Check("DPC is counted as DPC work", dpcSample.IsDpc);
+
+    var timer = Payload(16, 7_000_000, 0xFFFFF80500112233UL);
+    Check("TimerDPC (69) parses with its own kind",
+        EtwAnalyzer.TryParsePerfInfoPayload(69, timer, 0, 7_000_020, F, out var timerSample) &&
+        timerSample.Kind == EtwEventKind.TimerDpc && timerSample.StartQpc == 7_000_000 &&
+        timerSample.Routine == 0xFFFFF80500112233UL);
+
+    var thread = Payload(16, 8_000_000, 0xFFFFF80500445566UL);
+    Check("ThreadDPC (66) parses with its own kind",
+        EtwAnalyzer.TryParsePerfInfoPayload(66, thread, 31, 8_000_010, F, out var threadSample) &&
+        threadSample.Kind == EtwEventKind.ThreadDpc && threadSample.Cpu == 31 &&
+        threadSample.Routine == 0xFFFFF80500445566UL);
+
+    var isr = Payload(20, 9_000_000, 0xFFFFF80500778899UL);
+    isr[16] = 1;                                                      // ReturnValue
+    BinaryPrimitives.WriteUInt16LittleEndian(isr.AsSpan(17), 0x0040);  // Vector
+    Check("ISR (67) parses from its 20-byte payload",
+        EtwAnalyzer.TryParsePerfInfoPayload(67, isr, 2, 9_000_025, F, out var isrSample) &&
+        isrSample.Kind == EtwEventKind.Isr && isrSample.StartQpc == 9_000_000 &&
+        isrSample.Routine == 0xFFFFF80500778899UL &&
+        Near(EtwAnalyzer.DurationUs(isrSample.StartQpc, isrSample.EndQpc, F), 2.5));
+    Check("ISR is not counted as DPC work", !isrSample.IsDpc);
+
+    // The overload the tracer uses reads the machine's own QPC rate; this proves it agrees.
+    Check("the 5-argument overload parses with the machine's QPC rate",
+        EtwAnalyzer.TryParsePerfInfoPayload(68, dpc, 6, 5_000_050, out var viaDefault) &&
+        viaDefault.StartQpc == 5_000_000 && viaDefault.EndQpc == 5_000_050);
+}
+
+Console.WriteLine("Kernel ETW: driver resolution and classification");
+{
+    const ulong Base = 0xFFFFF80500000000UL;
+    var one = new[] { new KernelModule(Base, 0x1000, "stornvme.sys") };
+    Check("the exact base resolves", EtwAnalyzer.ResolveDriver(Base, one) == "stornvme.sys");
+    Check("the middle of the image resolves", EtwAnalyzer.ResolveDriver(Base + 0x800, one) == "stornvme.sys");
+    Check("the last byte of the image resolves", EtwAnalyzer.ResolveDriver(Base + 0xFFF, one) == "stornvme.sys");
+    Check("one byte before the base is unknown", EtwAnalyzer.ResolveDriver(Base - 1, one) == "unknown");
+    Check("the first byte past the image is unknown", EtwAnalyzer.ResolveDriver(Base + 0x1000, one) == "unknown");
+    Check("routine 0 is unknown", EtwAnalyzer.ResolveDriver(0, one) == "unknown");
+    Check("an empty module list is unknown",
+        EtwAnalyzer.ResolveDriver(Base, Array.Empty<KernelModule>()) == "unknown");
+
+    // Adjacent images: a boundary belongs to the next image, never to the previous one's last byte.
+    var two = new[]
+    {
+        new KernelModule(Base, 0x1000, "amdkmdag.sys"),
+        new KernelModule(Base + 0x1000, 0x2000, "nvlddmkm.sys"),
+    };
+    Check("the end of one image maps to the next", EtwAnalyzer.ResolveDriver(Base + 0x1000, two) == "nvlddmkm.sys");
+    Check("the end of the last image is unknown", EtwAnalyzer.ResolveDriver(Base + 0x3000, two) == "unknown");
+    Check("the first image still resolves inside its own range",
+        EtwAnalyzer.ResolveDriver(Base + 0xFFF, two) == "amdkmdag.sys");
+
+    foreach (var name in new[] { "amdkmdag.sys", "ndis.sys", "USBXHCI.SYS", @"C:\Windows\System32\drivers\nvlddmkm.sys" })
+        Check($"movable: {name}", EtwAnalyzer.ClassifyDriver(name) == DriverMobility.Movable);
+    foreach (var name in new[] { "stornvme.sys", "ACPI.sys", "ntoskrnl.exe", "HAL.DLL" })
+        Check($"unmovable: {name}", EtwAnalyzer.ClassifyDriver(name) == DriverMobility.Unmovable);
+    Check("an unrecognised driver is Unknown", EtwAnalyzer.ClassifyDriver("vendorwidget.sys") == DriverMobility.Unknown);
+    Check("null is Unknown", EtwAnalyzer.ClassifyDriver(null) == DriverMobility.Unknown);
+    Check("empty is Unknown", EtwAnalyzer.ClassifyDriver("") == DriverMobility.Unknown);
+    Check("whitespace is Unknown", EtwAnalyzer.ClassifyDriver("   ") == DriverMobility.Unknown);
+}
+
+Console.WriteLine("Kernel ETW: interval overlap");
+{
+    const long F = 10_000_000;
+    long T(double us) => (long)Math.Round(us * 10);
+    bool Near(double a, double b) => Math.Abs(a - b) < 1e-9;
+
+    var partial = new[] { new EtwSample(EtwEventKind.Dpc, 4, T(150), T(240), 0x1000) };
+    var (partialUs, partialHad) = EtwAnalyzer.OverlapSummary(partial, T(100), T(200), F);
+    Check("partial overlap counts only the overlapping part",
+        Near(partialUs, 50.0) && partialHad, partialUs.ToString("0.###"));
+
+    var contained = new[] { new EtwSample(EtwEventKind.Isr, 4, T(90), T(250), 0x2000) };
+    var (containedUs, containedHad) = EtwAnalyzer.OverlapSummary(contained, T(100), T(200), F);
+    Check("full containment counts the whole window", Near(containedUs, 100.0) && containedHad);
+
+    var inside = new[] { new EtwSample(EtwEventKind.Dpc, 4, T(120), T(130), 0x1000) };
+    Check("an event inside the window counts its own length",
+        Near(EtwAnalyzer.OverlapSummary(inside, T(100), T(200), F).TotalOverlapUs, 10.0));
+
+    var before = new[] { new EtwSample(EtwEventKind.Dpc, 4, T(10), T(90), 0x1000) };
+    var (beforeUs, beforeHad) = EtwAnalyzer.OverlapSummary(before, T(100), T(200), F);
+    Check("an event entirely before the window is excluded", beforeUs == 0 && !beforeHad);
+
+    var after = new[] { new EtwSample(EtwEventKind.Dpc, 4, T(200), T(250), 0x1000) };
+    var (afterUs, afterHad) = EtwAnalyzer.OverlapSummary(after, T(100), T(200), F);
+    Check("an event starting exactly at the window end is excluded", afterUs == 0 && !afterHad);
+
+    var (zeroUs, zeroHad) = EtwAnalyzer.OverlapSummary(contained, T(150), T(150), F);
+    Check("a zero-width window overlaps nothing", zeroUs == 0 && !zeroHad);
+
+    var twice = new[]
+    {
+        new EtwSample(EtwEventKind.Dpc, 4, T(110), T(120), 0x1000),
+        new EtwSample(EtwEventKind.Dpc, 4, T(150), T(170), 0x1000),
+    };
+    Check("two overlapping events are summed",
+        Near(EtwAnalyzer.OverlapSummary(twice, T(100), T(200), F).TotalOverlapUs, 30.0));
+
+    var (noneUs, noneHad) = EtwAnalyzer.OverlapSummary(Array.Empty<EtwSample>(), T(100), T(200), F);
+    Check("no samples is zero and quiet", noneUs == 0 && !noneHad);
+
+    var (badUs, badHad) = EtwAnalyzer.OverlapSummary(inside, T(100), T(200), 0);
+    Check("an invalid tick rate overlaps nothing", badUs == 0 && !badHad);
+
+    var (reversedUs, reversedHad) = EtwAnalyzer.OverlapSummary(inside, T(200), T(100), F);
+    Check("a reversed window overlaps nothing", reversedUs == 0 && !reversedHad);
+}
+
+Console.WriteLine("Kernel ETW: hostile payloads fail closed");
+{
+    const long F = 10_000_000;
+
+    foreach (int size in new[] { 0, 8, 15 })
+        Check($"a {size}-byte DPC payload is refused",
+            !EtwAnalyzer.TryParsePerfInfoPayload(68, new byte[size], 3, 1_000, F, out _));
+    Check("a 19-byte ISR payload is refused",
+        !EtwAnalyzer.TryParsePerfInfoPayload(67, new byte[19], 3, 1_000, F, out _));
+
+    var valid = new byte[16];
+    BinaryPrimitives.WriteInt64LittleEndian(valid.AsSpan(0), 1_000);
+    Check("an unknown opcode is refused", !EtwAnalyzer.TryParsePerfInfoPayload(99, valid, 3, 2_000, F, out _));
+    Check("an end before the start is refused", !EtwAnalyzer.TryParsePerfInfoPayload(68, valid, 3, 999, F, out _));
+    Check("an end equal to the start is a zero-length event",
+        EtwAnalyzer.TryParsePerfInfoPayload(68, valid, 3, 1_000, F, out var zeroLength) && zeroLength.EndQpc == 1_000);
+    Check("a negative CPU is refused", !EtwAnalyzer.TryParsePerfInfoPayload(68, valid, -1, 2_000, F, out _));
+    Check("a zero tick rate is refused", !EtwAnalyzer.TryParsePerfInfoPayload(68, valid, 3, 2_000, 0, out _));
+    Check("a negative tick rate is refused", !EtwAnalyzer.TryParsePerfInfoPayload(68, valid, 3, 2_000, -1, out _));
+
+    // The 60-second ceiling is a boundary, so both sides of it are pinned.
+    Check("an event of exactly 60 s is accepted",
+        EtwAnalyzer.TryParsePerfInfoPayload(68, valid, 3, 1_000 + 60 * F, F, out _));
+    Check("an event longer than 60 s is refused",
+        !EtwAnalyzer.TryParsePerfInfoPayload(68, valid, 3, 1_001 + 60 * F, F, out _));
+
+    // InitialTime at long.MinValue: the difference overflows to a negative, which a plain "over the
+    // ceiling" test would have read as a very short event.
+    var extreme = new byte[16];
+    BinaryPrimitives.WriteInt64LittleEndian(extreme.AsSpan(0), long.MinValue);
+    Check("an overflowing start time is refused",
+        !EtwAnalyzer.TryParsePerfInfoPayload(68, extreme, 3, 1_000, F, out _));
+
+    Check("DurationUs refuses a zero rate", EtwAnalyzer.DurationUs(1_000, 2_000, 0) == 0);
+    Check("DurationUs refuses a negative rate", EtwAnalyzer.DurationUs(1_000, 2_000, -10) == 0);
+    Check("DurationUs refuses an empty window", EtwAnalyzer.DurationUs(1_000, 1_000, F) == 0);
+    Check("DurationUs refuses a reversed window", EtwAnalyzer.DurationUs(2_000, 1_000, F) == 0);
+    Check("DurationUs converts ticks", Math.Abs(EtwAnalyzer.DurationUs(1_000, 1_010, F) - 1.0) < 1e-9);
+}
+
+Console.WriteLine("Kernel ETW: summary aggregation");
+{
+    const long F = 10_000_000;
+    long T(double us) => (long)Math.Round(us * 10);
+    bool Near(double a, double b) => Math.Abs(a - b) < 1e-6;
+
+    const ulong Gpu = 0xFFFFF80500000000UL;
+    const ulong Nvme = 0xFFFFF80500400000UL;
+    var modules = new[]
+    {
+        new KernelModule(Gpu, 0x200000, "amdkmdag.sys"),
+        new KernelModule(Nvme, 0x100000, "stornvme.sys"),
+    };
+
+    EtwSample Ev(EtwEventKind kind, int cpu, double startUs, double us, ulong routine) =>
+        new(kind, cpu, T(startUs), T(startUs) + T(us), routine);
+
+    var samples = new[]
+    {
+        Ev(EtwEventKind.Dpc, 2, 100, 10, Gpu + 0x100),
+        Ev(EtwEventKind.Dpc, 2, 200, 30, Gpu + 0x100),
+        Ev(EtwEventKind.Dpc, 2, 300, 20, Gpu + 0x100),
+        Ev(EtwEventKind.Isr, 2, 400, 5, Gpu + 0x100),
+        Ev(EtwEventKind.Dpc, 3, 100, 40, Nvme + 0x100),
+        Ev(EtwEventKind.Isr, 3, 200, 8, Nvme + 0x100),
+        Ev(EtwEventKind.Dpc, 4, 100, 1, 0x1234),
+    };
+
+    var summary = EtwAnalyzer.Summarize(samples, modules, F, 2.0);
+    var gpu = summary.Drivers.Single(d => d.Name == "amdkmdag.sys");
+    var nvme = summary.Drivers.Single(d => d.Name == "stornvme.sys");
+    var unknown = summary.Drivers.Single(d => d.Name == "unknown");
+
+    Check("every sample is counted", summary.SampleCount == 7, summary.SampleCount.ToString());
+    Check("GPU counts", gpu is { IsrCount: 1, DpcCount: 3, Mobility: DriverMobility.Movable });
+    Check("GPU max ISR and max DPC", Near(gpu.MaxIsrUs, 5) && Near(gpu.MaxDpcUs, 30));
+    Check("GPU mean DPC", Near(gpu.MeanDpcUs, 20));
+    Check("GPU p99 of three DPCs is the worst", Near(gpu.P99DpcUs, 30));
+    Check("GPU total covers ISR and DPC", Near(gpu.TotalUs, 65));
+    Check("GPU seen on CPU 2 only", gpu.CpusSeen.SequenceEqual(new[] { 2 }));
+    Check("storage is Unmovable", nvme.Mobility == DriverMobility.Unmovable);
+    Check("storage totals", nvme is { DpcCount: 1, IsrCount: 1 } && Near(nvme.TotalUs, 48));
+    Check("an unresolvable routine is an unknown driver",
+        unknown.Mobility == DriverMobility.Unknown && unknown.DpcCount == 1);
+    Check("drivers are ordered by total time",
+        summary.Drivers.Select(d => d.Name).SequenceEqual(new[] { "amdkmdag.sys", "stornvme.sys", "unknown" }),
+        string.Join(",", summary.Drivers.Select(d => d.Name)));
+
+    var cpu2 = summary.Cpus.Single(c => c.Cpu == 2);
+    var cpu3 = summary.Cpus.Single(c => c.Cpu == 3);
+    Check("CPU 2 totals", cpu2 is { IsrCount: 1, DpcCount: 3 } && Near(cpu2.TotalUs, 65) && Near(cpu2.MaxEventUs, 30));
+    Check("CPU 2 has no unmovable time", Near(cpu2.UnmovableUs, 0) && Near(cpu2.UnmovableUsPerSec, 0));
+    Check("CPU 3 unmovable time", Near(cpu3.UnmovableUs, 48) && Near(cpu3.TotalUs, 48));
+    Check("CPU 3 unmovable rate is per second of the trace", Near(cpu3.UnmovableUsPerSec, 24));
+    Check("CPU 4's unknown driver is not charged as unmovable",
+        Near(summary.Cpus.Single(c => c.Cpu == 4).UnmovableUs, 0));
+    Check("CPUs are ascending", summary.Cpus.Select(c => c.Cpu).SequenceEqual(new[] { 2, 3, 4 }));
+
+    // Nearest-rank p99 over a hundred samples: the 99th value, not the maximum.
+    var hundred = Enumerable.Range(1, 100)
+        .Select(i => Ev(EtwEventKind.Dpc, 0, i * 100.0, i, Gpu + 0x100)).ToArray();
+    var hundredSummary = EtwAnalyzer.Summarize(hundred, modules, F, 1.0);
+    Check("p99 of 1..100 us is 99 us", Near(hundredSummary.Drivers[0].P99DpcUs, 99),
+        hundredSummary.Drivers[0].P99DpcUs.ToString("0.###"));
+    Check("mean of 1..100 us is 50.5 us", Near(hundredSummary.Drivers[0].MeanDpcUs, 50.5));
+
+    Check("an empty trace summarises to nothing",
+        EtwAnalyzer.Summarize(Array.Empty<EtwSample>(), modules, F, 1.0).Drivers.Count == 0);
+    Check("an invalid tick rate summarises to nothing",
+        EtwAnalyzer.Summarize(samples, modules, 0, 1.0).Drivers.Count == 0);
+    Check("zero elapsed time yields no rate",
+        Near(EtwAnalyzer.Summarize(samples, modules, F, 0).Cpus.Single(c => c.Cpu == 3).UnmovableUsPerSec, 0));
+    Check("a non-finite elapsed time yields no rate",
+        Near(EtwAnalyzer.Summarize(samples, modules, F, double.NaN).Cpus.Single(c => c.Cpu == 3).UnmovableUsPerSec, 0));
+}
+
+Console.WriteLine("Kernel ETW: module table");
+{
+    var buffer = new byte[8 + 2 * EtwAnalyzer.ModuleInformationSize];
+    BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(0), 2);
+
+    void Module(int index, ulong baseAddress, uint size, string path)
+    {
+        var entry = buffer.AsSpan(8 + index * EtwAnalyzer.ModuleInformationSize, EtwAnalyzer.ModuleInformationSize);
+        BinaryPrimitives.WriteUInt64LittleEndian(entry[16..], baseAddress);
+        BinaryPrimitives.WriteUInt32LittleEndian(entry[24..], size);
+        int name = path.LastIndexOf('\\') + 1;
+        BinaryPrimitives.WriteUInt16LittleEndian(entry[38..], (ushort)(40 + name));
+        Encoding.ASCII.GetBytes(path).CopyTo(entry[40..]);
+    }
+
+    Module(0, 0xFFFFF80500400000UL, 0x100000, @"\SystemRoot\System32\drivers\stornvme.sys");
+    Module(1, 0xFFFFF80500000000UL, 0x300000, @"\SystemRoot\system32\ntoskrnl.exe");
+
+    var modules = EtwAnalyzer.ParseSystemModules(buffer);
+    Check("both modules parsed", modules.Count == 2, modules.Count.ToString());
+    Check("sorted by base address", modules[0].Name == "ntoskrnl.exe" && modules[1].Name == "stornvme.sys",
+        string.Join(",", modules.Select(m => m.Name)));
+    Check("only the file name is kept", !modules[1].Name.Contains('\\'), modules[1].Name);
+    Check("base and size are read at their x64 offsets",
+        modules[0].BaseAddress == 0xFFFFF80500000000UL && modules[0].ImageSize == 0x300000);
+    Check("a parsed table resolves a routine inside the image",
+        EtwAnalyzer.ResolveDriver(0xFFFFF80500400080UL, modules) == "stornvme.sys");
+
+    Check("a truncated table yields nothing and does not throw",
+        EtwAnalyzer.ParseSystemModules(new byte[100]).Count == 0);
+
+    var zeroSize = new byte[8 + EtwAnalyzer.ModuleInformationSize];
+    BinaryPrimitives.WriteUInt32LittleEndian(zeroSize.AsSpan(0), 1);
+    BinaryPrimitives.WriteUInt64LittleEndian(zeroSize.AsSpan(8 + 16), 0xFFFFF80500000000UL);
+    Check("a zero-size module is dropped", EtwAnalyzer.ParseSystemModules(zeroSize).Count == 0);
+
+    Check("a declared count larger than the buffer is clamped",
+        EtwAnalyzer.ParseSystemModules(buffer.AsSpan(0, 8 + EtwAnalyzer.ModuleInformationSize)).Count == 1);
+}
+
+Console.WriteLine("Kernel ETW: verified x64 layout");
+{
+    Check("EVENT_TRACE_PROPERTIES is 120 bytes on x64", EtwDpcTracer.PropertiesSize == 120);
+    Check("EVENT_TRACE_LOGFILEW is 448 bytes on x64", EtwDpcTracer.LogfileSize == 448);
+    Check("RTL_PROCESS_MODULE_INFORMATION is 296 bytes on x64", EtwAnalyzer.ModuleInformationSize == 296);
+    Check("the session name is fixed", EtwDpcTracer.SessionName == "StutterGuardDpcTrace");
+    Check("the private logger GUID is not SystemTraceControlGuid",
+        EtwDpcTracer.PrivateLoggerGuid != new Guid("9e814aad-3204-11d2-9a82-006008a86939"));
+    Check("the PerfInfo provider GUID is the SDK value",
+        EtwDpcTracer.PerfInfoProviderGuid == new Guid("ce1dbfb4-137e-4da6-87b0-3f59aa102cbc"));
+    Check("the tracer quotes Microsoft's budgets from LatencyTriage",
+        EtwDpcTracer.DpcBudgetUs == LatencyTriage.DpcBudgetUs &&
+        EtwDpcTracer.IsrBudgetUs == LatencyTriage.IsrBudgetUs);
+
+    // Proves the struct declarations, not just the constants: Marshal.SizeOf runs against the real
+    // field list. No session is started, so this is safe in a self test.
+    if (Environment.Is64BitProcess)
+        Check("the declared ETW structures marshal to the verified x64 sizes",
+            EtwDpcTracer.VerifyLayout() is null, EtwDpcTracer.VerifyLayout() ?? "");
+    else
+        Console.WriteLine("  skip  the ETW layouts are x64 only and this self test is running as 32-bit");
+}
+
 Console.WriteLine($"{passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;
 /// <summary>
