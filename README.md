@@ -4,7 +4,7 @@
 [![.NET 10.0](https://img.shields.io/badge/.NET-10.0%20(LTS)-purple.svg)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078d4.svg)](https://microsoft.com/windows)
 [![Version](https://img.shields.io/badge/Version-1.4.2-brightgreen.svg)](https://github.com/Kareem-Shabaka/stutter-guard/releases)
-[![Tests](https://img.shields.io/badge/self--tests-1%2C476%20passing-success.svg)](tests/DpcTweaker.SelfTest)
+[![Tests](https://img.shields.io/badge/self--tests-1%2C537%20passing-success.svg)](tests/DpcTweaker.SelfTest)
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Kareem-Shabaka)
 [![Patreon](https://img.shields.io/badge/Patreon-Support-FF424D?logo=patreon&logoColor=white)](https://patreon.com/StutterGuard)
 [![YouTube](https://img.shields.io/badge/YouTube-48s%20Overview-FF0000?logo=youtube&logoColor=white)](https://youtu.be/hSQf3agqU3s)
@@ -143,6 +143,18 @@ nothing here raises a clock, lowers a power limit or removes a core from the sch
 
 ---
 
+## What it costs
+
+- **Idle power rises.** A desktop CPU held at C1 draws roughly 15-20 W more, and core parking stays off
+  on `TunedUltimate`.
+- **Interrupt-affinity and MSI changes need a reboot.** Both are read when the device starts.
+- **The `Aggressive` cleanup tier removes features.** It disables Windows Search indexing and the Windows
+  troubleshooting services. `Safe`, the default, touches neither.
+- **Reference figures come from one machine.** Every measurement was taken on the hardware documented in
+  [docs/MEASUREMENT.md](docs/MEASUREMENT.md); the community reports above cover other systems.
+
+---
+
 ## Install in three steps
 
 **1. Download and verify.** Get `StutterGuard.exe` and `StutterGuard.exe.sha256` from the
@@ -214,6 +226,14 @@ Not supported: Windows on ARM, more than 64 logical processors, and forcing MSI 
 NVMe drives or PCIe root bridges - which the app refuses by design, because a wrong value there can stop
 the machine starting.
 
+### Intel hybrid placement in detail
+
+On 12th-15th Gen and Arrow Lake, P-cores are held for game threads while E-cores take network, audio and
+secondary USB, with three selectable `HybridDevicePolicy` modes: `EcoresForNetAudio` (default),
+`PcoresWhenAvailable`, and `BenchmarkDecides`. On Meteor Lake and Lunar Lake the L3-less LP-E island cores
+are excluded automatically whenever L3-backed cores exist. Classic non-hybrid Intel CPUs use the same
+fallback as every other system: CPU 0 and its SMT sibling reserved, devices spread across separate cores.
+
 ---
 
 ## FAQ
@@ -259,9 +279,18 @@ Yes, 10 and 11, x64.
 
 What it measures and changes, and where that stops:
 
-- **Interrupt rates, not DPC durations.** Handler durations need kernel ETW, which a desktop app does
-  not have on most systems. Rates and per-core totals are what this app reads; a single long DPC seen in
-  LatencyMon is not something it can attribute or explain.
+- **Interrupt rates, not DPC durations.** Kernel ETW duration tracing is not implemented yet. The app
+  runs elevated and measures interrupt and DPC rates plus per-core wake latency rather than handler
+  durations; a single long DPC seen in LatencyMon is not something it can attribute or explain.
+- **Storage stays on Windows' default configuration.** NVMe, Intel Optane, SATA and RAID controllers keep
+  their default multi-queue MSI-X setup. Their interrupt affinity and MSI mode are deliberately left alone
+  to avoid boot and storage-I/O regressions.
+- **Security and update components are never touched.** Windows Defender, Firewall, Exploit Protection and
+  Windows Update keep their configuration permanently; their services and scheduled tasks are locked out
+  of every cleanup tier.
+- **Process priorities you set stand.** The app does not override High CPU or I/O priorities. Only Process
+  Lasso's automated optimisers - ProBalance, SmartTrim and the like - conflict with fixed core placement,
+  and the setup guidance turns them off.
 - **Device placement, not firmware.** System Management Interrupts are raised below the operating
   system. No register, mask or power setting reaches them, so SMIs are reported as a remaining cause
   and nothing beyond that is claimed.
