@@ -403,18 +403,26 @@ public sealed class TweakEngine
         var displays = Displays.Active();
 
         IReadOnlyList<CpuRates>? rates = null;
-        try
+        double? hardPageFaults = null;
+        // Same window as the DPC counters. Primed before the sleep so PDH can compute a rate over it, and
+        // read fail-closed: a counter that will not open or will not answer leaves it null rather than zero.
+        using (var pages = PagesInputSampler.TryOpen())
         {
-            int n = Math.Max(1, Profile.Cpu.LogicalCount);
-            var a = SysInfo.Counters(n);
-            Thread.Sleep((int)window.TotalMilliseconds);
-            var b = SysInfo.Counters(n);
-            rates = CpuRates.Between(a, b, window.TotalSeconds);
-        }
-        catch (Exception ex)
-        {
-            // The display findings are still worth showing without the counters.
-            Log.Warn("DPC sample failed: " + ex.Message);
+            try
+            {
+                int n = Math.Max(1, Profile.Cpu.LogicalCount);
+                var a = SysInfo.Counters(n);
+                pages?.Prime();
+                Thread.Sleep((int)window.TotalMilliseconds);
+                var b = SysInfo.Counters(n);
+                rates = CpuRates.Between(a, b, window.TotalSeconds);
+                hardPageFaults = pages?.Read();
+            }
+            catch (Exception ex)
+            {
+                // The display findings are still worth showing without the counters.
+                Log.Warn("DPC sample failed: " + ex.Message);
+            }
         }
 
         // ReservedCpus is filled in whether or not this path places interrupts. On the Balanced path
@@ -471,7 +479,7 @@ public sealed class TweakEngine
 
         var byCpu = devicesByCpu.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value);
         return LatencyTriage.Ordered(LatencyTriage.Scan(displays, rates, gameCores, overlap, unreadable,
-            byCpu, protectedCount, unreadableNames, elevated));
+            byCpu, protectedCount, unreadableNames, elevated, hardPageFaults));
     }
 
     /// <summary>

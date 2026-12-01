@@ -118,6 +118,141 @@ public static class SysInfo
     }
 }
 
+/// <summary>
+/// The hard-page-fault rate, Windows' \Memory\Pages Input/sec, sampled through PDH.
+/// <para>
+/// PDH rather than System.Diagnostics.PerformanceCounter because that type is not part of the shared
+/// framework this project builds against, and the core project takes no NuGet packages on purpose. The
+/// counter name is added with PdhAddEnglishCounter, so the English path resolves on a non-English Windows
+/// instead of depending on a localized object name.
+/// </para>
+/// <para>
+/// Fail-closed throughout: <see cref="TryOpen"/> returns null when PDH or the counter is unavailable, and
+/// <see cref="Read"/> returns null rather than a guessed zero, so a machine where the counter cannot be
+/// read is not reported as one with no paging.
+/// </para>
+/// </summary>
+public sealed class PagesInputSampler : IDisposable
+{
+    /// <summary>Pages read from disk to resolve hard page faults, per second.</summary>
+    public const string CounterPath = @"\Memory\Pages Input/sec";
+
+    /// <summary>PDH_FMT_DOUBLE from pdh.h: return the computed value as a double.</summary>
+    private const uint PdhFmtDouble = 0x00000200;
+
+    /// <summary>PDH_CSTATUS_VALID_DATA from pdhmsg.h: the value is valid, unchanged since the last read.</summary>
+    private const uint PdhCStatusValidData = 0x0;
+
+    /// <summary>PDH_CSTATUS_NEW_DATA from pdhmsg.h: the value is valid and newer than the last read.</summary>
+    private const uint PdhCStatusNewData = 0x1;
+
+    private IntPtr _query;
+    private IntPtr _counter;
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int PdhOpenQueryW(string? dataSource, UIntPtr userData, out IntPtr query);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int PdhAddEnglishCounterW(IntPtr query, string fullCounterPath, UIntPtr userData,
+        out IntPtr counter);
+
+    [DllImport("pdh.dll", ExactSpelling = true)]
+    private static extern int PdhCollectQueryData(IntPtr query);
+
+    [DllImport("pdh.dll", ExactSpelling = true)]
+    private static extern int PdhGetFormattedCounterValue(IntPtr counter, uint format, IntPtr type,
+        out PdhFmtCounterValue value);
+
+    [DllImport("pdh.dll", ExactSpelling = true)]
+    private static extern int PdhCloseQuery(IntPtr query);
+
+    /// <summary>
+    /// PDH_FMT_COUNTERVALUE in its x64 layout: a DWORD status at offset 0, then a union whose widest member
+    /// is 8 bytes and 8-byte aligned, so the double sits at offset 8 and the struct is 16 bytes. Only the
+    /// x64 layout is asserted here; <see cref="TryOpen"/> refuses a 32-bit process rather than read a value
+    /// from an offset nobody has verified.
+    /// </summary>
+    [StructLayout(LayoutKind.Explicit)]
+    private struct PdhFmtCounterValue
+    {
+        [FieldOffset(0)] public uint CStatus;
+        [FieldOffset(8)] public double DoubleValue;
+    }
+
+    private PagesInputSampler(IntPtr query, IntPtr counter)
+    {
+        _query = query;
+        _counter = counter;
+    }
+
+    /// <summary>Opens the query and adds the counter, or null when either step fails.</summary>
+    public static PagesInputSampler? TryOpen()
+    {
+        // The struct below is the x64 layout only, so a 32-bit process gets no figure at all.
+        if (!Environment.Is64BitProcess) return null;
+
+        IntPtr query = IntPtr.Zero;
+        try
+        {
+            if (PdhOpenQueryW(null, UIntPtr.Zero, out query) != 0) return null;
+            if (PdhAddEnglishCounterW(query, CounterPath, UIntPtr.Zero, out IntPtr counter) != 0)
+            {
+                PdhCloseQuery(query);
+                // Cleared so the catch below can never close the same query twice.
+                query = IntPtr.Zero;
+                return null;
+            }
+            return new PagesInputSampler(query, counter);
+        }
+        catch
+        {
+            // pdh.dll absent, or a counter provider threw while being loaded: the scan carries on without it.
+            if (query != IntPtr.Zero)
+            {
+                try { PdhCloseQuery(query); } catch { }
+            }
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// First collection. A rate counter needs two collections before a rate can be computed, so this is
+    /// called before the sample window and <see cref="Read"/> after it.
+    /// </summary>
+    public void Prime()
+    {
+        if (_query == IntPtr.Zero) return;
+        try { PdhCollectQueryData(_query); } catch { }
+    }
+
+    /// <summary>The rate since <see cref="Prime"/>, or null when PDH will not produce a valid one.</summary>
+    public double? Read()
+    {
+        if (_query == IntPtr.Zero) return null;
+        try
+        {
+            if (PdhCollectQueryData(_query) != 0) return null;
+            if (PdhGetFormattedCounterValue(_counter, PdhFmtDouble, IntPtr.Zero, out PdhFmtCounterValue value) != 0)
+                return null;
+            if (value.CStatus > PdhCStatusNewData) return null;
+            return double.IsFinite(value.DoubleValue) && value.DoubleValue >= 0 ? value.DoubleValue : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void Dispose()
+    {
+        IntPtr query = _query;
+        _query = IntPtr.Zero;
+        _counter = IntPtr.Zero;
+        if (query == IntPtr.Zero) return;
+        try { PdhCloseQuery(query); } catch { }
+    }
+}
+
 /// <summary>Rates between two counter snapshots.</summary>
 public sealed record CpuRates(int Cpu, double InterruptsPerSec, double DpcsPerSec, double IsrPercent, double DpcPercent)
 {

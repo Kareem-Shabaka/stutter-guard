@@ -2774,6 +2774,52 @@ Console.WriteLine("Wave 15: a process restricted onto an interrupt core is named
     {
         Check("the live overlap sampler runs without throwing", false, ex.Message);
     }
+
+    // ---- issue #3/#4f: the scan asks for the least privilege it needs, and closes what it opens ----
+    // Process.Handle requests PROCESS_ALL_ACCESS in this runtime, so a read-only report asked for the
+    // right to write to - and to create a thread in - every process it listed. The checks below are
+    // the contract on the replacement: query rights only, and closed on every path.
+    ulong own = 0;
+    bool ownRead = false, ownThrew = false;
+    try { ownRead = ProcessOverlap.TryReadAffinity(Environment.ProcessId, out own); }
+    catch { ownThrew = true; }
+    Check("the query-only handle reads this process's affinity mask", !ownThrew && ownRead);
+    Check("...and the mask it reports is not zero", own != 0, "0x" + own.ToString("X"));
+
+    try
+    {
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        long runtimeMask = self.ProcessorAffinity.ToInt64();
+        Check("...and it agrees with the runtime's own reading of the same process",
+            (ulong)runtimeMask == own, $"limited=0x{own:X}, runtime=0x{runtimeMask:X}");
+    }
+    catch (Exception ex) { Check("...and it agrees with the runtime's own reading of the same process", false, ex.Message); }
+
+    // ---- boundary: a pid that is not a process is refused, not thrown ----
+    // Pid 0 is the System Idle Process, which OpenProcess documents as always failing; int.MaxValue
+    // is simply not a pid. Both must come back as an unreadable process, which is what the caller
+    // counts, rather than as an exception that would abort the whole scan.
+    bool zeroThrew = false, zeroRead = true;
+    try { zeroRead = ProcessOverlap.TryReadAffinity(0, out _); } catch { zeroThrew = true; }
+    Check("pid 0 is refused without throwing", !zeroThrew && !zeroRead, $"threw={zeroThrew}, read={zeroRead}");
+
+    bool hugeThrew = false, hugeRead = true;
+    try { hugeRead = ProcessOverlap.TryReadAffinity(int.MaxValue, out _); } catch { hugeThrew = true; }
+    Check("a pid no process can have is refused without throwing", !hugeThrew && !hugeRead,
+        $"threw={hugeThrew}, read={hugeRead}");
+
+    // A refusal must report a zero mask, so a caller cannot mistake a leftover value for a fresh read.
+    ProcessOverlap.TryReadAffinity(int.MaxValue, out ulong refused);
+    Check("a refused read leaves the mask at zero", refused == 0, "0x" + refused.ToString("X"));
+
+    // ---- and the handle a successful read opens does not survive the call ----
+    // A missing CloseHandle leaks one handle per read; 256 of them are counted here, and the
+    // allowance is far below that so background handle churn cannot mask a real leak.
+    int before = 0, after = 0;
+    using (var me = System.Diagnostics.Process.GetCurrentProcess()) before = me.HandleCount;
+    for (int i = 0; i < 256; i++) ProcessOverlap.TryReadAffinity(Environment.ProcessId, out _);
+    using (var me = System.Diagnostics.Process.GetCurrentProcess()) after = me.HandleCount;
+    Check("repeated query-only reads do not leak handles", after - before < 64, $"{before} -> {after}");
 }
 Console.WriteLine("Wave 16: a preset's ticks show what it includes, not what is left to do");
 {
@@ -4673,6 +4719,91 @@ Console.WriteLine("Triage: names the costs that interrupt pinning cannot remove"
         try { Directory.Delete(tdir, true); } catch { }
     }
 }
+// ================================================================ R6: hard page faults, R2: Zen 5 BIOS knobs
+
+Console.WriteLine("R6: a sustained hard page fault rate is named, and not as something affinity moves");
+{
+    static bool IsPaging(TriageFinding f) => f.Title.Contains("Hard page fault", StringComparison.Ordinal);
+
+    // ---- normal case: a sustained rate that is plainly a paging machine ----
+    // 50 pages/sec sits between this project's two own readings (about 0.31 idle, about 78 during boot
+    // churn), so it is a rate the machine reaches while faulting and not while idle.
+    var paging = LatencyTriage.Scan(hardPageFaultsPerSec: 50.0).SingleOrDefault(IsPaging);
+    Check("a sustained hard page fault rate produces a finding", paging is not null,
+        string.Join(" | ", LatencyTriage.Scan(hardPageFaultsPerSec: 50.0).Select(x => x.Title)));
+    Check("the paging finding says affinity cannot fix it", paging is { AffinityCanFix: false });
+    Check("the paging finding reports the measured rate",
+        paging is not null && (paging.Title.Contains("50", StringComparison.Ordinal) ||
+                               paging.Detail.Contains("50", StringComparison.Ordinal)),
+        paging?.Title ?? "");
+    Check("the paging finding states affinity moves where a handler runs, never how long it takes",
+        paging is not null && paging.Guidance.Contains("which core a handler runs on", StringComparison.Ordinal) &&
+        paging.Guidance.Contains("never how long", StringComparison.Ordinal),
+        paging?.Guidance ?? "");
+    Check("the paging finding names the real causes rather than IRQ placement",
+        paging is not null && paging.Guidance.Contains("memory pressure", StringComparison.Ordinal) &&
+        paging.Guidance.Contains("not where an interrupt handler runs", StringComparison.Ordinal),
+        paging?.Guidance ?? "");
+    Check("the paging finding does not hand the user homework",
+        paging is not null && !paging.Guidance.Contains("Close ", StringComparison.Ordinal) &&
+        !paging.Guidance.Contains("Update ", StringComparison.Ordinal) &&
+        !paging.Guidance.Contains("unplug", StringComparison.OrdinalIgnoreCase),
+        paging?.Guidance ?? "");
+
+    // ---- boundary: an idle rate and an unavailable counter both stay quiet ----
+    Check("an idle rate (0.5 pages/sec) produces no paging finding",
+        !LatencyTriage.Scan(hardPageFaultsPerSec: 0.5).Any(IsPaging));
+    Check("an unavailable counter (null) produces no paging finding",
+        !LatencyTriage.Scan(hardPageFaultsPerSec: null).Any(IsPaging));
+    Check("the parameter defaults to null, so every existing caller is unchanged",
+        !LatencyTriage.Scan().Any(IsPaging));
+    Check("the threshold is the documented sustained rate, not zero",
+        LatencyTriage.HardPageFaultWarning == 20.0, LatencyTriage.HardPageFaultWarning.ToString());
+
+    // ---- exactly at the threshold, and a hair below it: the comparison is inclusive at 20.0 ----
+    Check("exactly the threshold (20.0 pages/sec) produces the paging finding",
+        LatencyTriage.Scan(hardPageFaultsPerSec: LatencyTriage.HardPageFaultWarning).Any(IsPaging));
+    Check("just below the threshold (19.99 pages/sec) produces no paging finding",
+        !LatencyTriage.Scan(hardPageFaultsPerSec: 19.99).Any(IsPaging));
+
+    // ---- hostile: a non-finite or negative rate is not a measurement ----
+    // An infinity would pass a bare ">= threshold" comparison and manufacture a finding, which is why
+    // the rule refuses every non-finite value instead of only NaN.
+    foreach (double hostile in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity, -5.0 })
+    {
+        bool threw = false;
+        IReadOnlyList<TriageFinding> got = Array.Empty<TriageFinding>();
+        try { got = LatencyTriage.Scan(hardPageFaultsPerSec: hostile); } catch { threw = true; }
+        Check($"a hostile rate ({hostile}) does not throw", !threw);
+        Check($"a hostile rate ({hostile}) produces no paging finding", !got.Any(IsPaging),
+            string.Join(" | ", got.Select(x => x.Title)));
+    }
+}
+
+Console.WriteLine("R2: the read-only BIOS checklist documents the three Zen 5 knobs");
+{
+    var zen5 = new SystemProfile
+    {
+        Windows = new WindowsInfo("Windows 11 Pro", "26H2", 26300, 9711, "Professional"),
+        CpuName = "AMD Ryzen 7 9800X3D 8-Core Processor", CpuVendor = "AMD",
+        Cpu = Topo(Enumerable.Range(0, 8).Select(c => (new[] { c * 2, c * 2 + 1 }, (byte)0)),
+            new[] { (0x0000FFFFUL, 96u << 20) }),
+        FormFactor = FormFactor.Desktop, FormFactorEvidence = "",
+        Gpus = Array.Empty<GpuInfo>(), Security = new SecurityInfo(0, false, false), Software = new SoftwareInfo(),
+    };
+    var bios = Recommendations.For(zen5, new AppOptions(), new AffinityPlan()).Single(r => r.Id == "bios");
+    string all = string.Join("\n", bios.Lines);
+    Check("the BIOS checklist mentions Latency Under Load",
+        all.Contains("Latency Under Load", StringComparison.Ordinal), all);
+    Check("the BIOS checklist mentions Zen 5 Gaming Optimizations",
+        all.Contains("Zen 5 Gaming Optimizations", StringComparison.Ordinal), all);
+    Check("the BIOS checklist mentions CPU Speculative Store Modes",
+        all.Contains("CPU Speculative Store Modes", StringComparison.Ordinal), all);
+    Check("the Zen 5 entries stay read-only firmware guidance",
+        bios.When == "Always" && bios.Lines[0].Contains("never changes BIOS settings", StringComparison.Ordinal),
+        bios.When);
+}
+
 // ================================================================ 2026-11-18: the regression pass
 
 Console.WriteLine("A suppressed plan advertises nothing and keeps every applied pin revertible");
