@@ -24,13 +24,24 @@ public static class Paths
     public static string InstalledExe => Path.Combine(InstallDir, ExeName);
     public static string InstalledTimerExe => Path.Combine(InstallDir, TimerExeName);
 
+    /// <summary>
+    /// Creates the data folder and the folders under it. The data folder and Backups go through
+    /// <see cref="DataDirSecurity.EnsureHardenedDataDir"/>, which refuses a symlinked or junctioned
+    /// path and, when this process is elevated on a real system path, limits write access to SYSTEM
+    /// and Administrators. journal.json decides which files and registry values are reverted, so an
+    /// unprivileged account must not be able to write it or swap the folder for a link.
+    /// </summary>
     public static void EnsureDataDirs()
     {
-        if (!Directory.Exists(DataDir) && Directory.Exists(LegacyDataDir))
+        // Read before hardening creates the folder, or the migration check below is always false.
+        bool newInstall = !Directory.Exists(DataDir);
+
+        DataDirSecurity.EnsureHardenedDataDir(DataDir);
+
+        if (newInstall && Directory.Exists(LegacyDataDir))
         {
             try
             {
-                Directory.CreateDirectory(DataDir);
                 foreach (var dir in Directory.GetDirectories(LegacyDataDir, "*", SearchOption.AllDirectories))
                     Directory.CreateDirectory(dir.Replace(LegacyDataDir, DataDir));
                 foreach (var file in Directory.GetFiles(LegacyDataDir, "*.*", SearchOption.AllDirectories))
@@ -39,8 +50,7 @@ public static class Paths
             catch { }
         }
 
-        Directory.CreateDirectory(DataDir);
-        Directory.CreateDirectory(BackupsDir);
+        DataDirSecurity.EnsureHardenedDataDir(BackupsDir);
         Directory.CreateDirectory(LogsDir);
     }
 }

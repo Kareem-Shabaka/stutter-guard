@@ -128,6 +128,35 @@ public static class ProcessOverlap
     /// <summary>Idle and System are kernel pseudo-processes: no user-mode tool can read their affinity.</summary>
     private static readonly int[] NeverReadable = { 0, 4 };
 
+    /// <summary>
+    /// Kernel anti-cheat clients. Their driver guards the user-mode service: a query handle can be
+    /// refused, can stall the game for a moment, and is exactly the shape a protection is built to
+    /// treat as tampering. Nothing about this scan needs those answers, so they are reported instead of
+    /// opened - counted with the processes Windows already shields, which is what they are from user
+    /// mode's point of view. Names are ProcessName (no ".exe"), compared case-insensitively.
+    /// </summary>
+    private static readonly HashSet<string> SkippedAntiCheatProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "vgc", "vgtray",                       // Riot Vanguard
+        "EasyAntiCheat", "EasyAntiCheat_EOS",  // Epic / Easy Anti-Cheat
+        "BEService", "BEDaisy",                // BattlEye
+        "FACEITService", "faceitclient",       // FACEIT AC
+        "PnkBstrA", "PnkBstrB",                // PunkBuster
+        "xhunter1",                            // XignCode3
+        "HoYoKProtect", "mhyprot2",            // HoYoverse / Genshin
+        "SGuard64", "SGuardSvc64",             // Tencent ACE (Delta Force, etc.)
+        "ACE-Tray",
+    };
+
+    /// <summary>True when this process name belongs to a kernel anti-cheat client.</summary>
+    public static bool IsAntiCheatProcess(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name.Trim();
+        if (trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) trimmed = trimmed[..^4];
+        return SkippedAntiCheatProcesses.Contains(trimmed);
+    }
+
     /// <summary>True when this process is running with administrative rights.</summary>
     public static bool IsElevated()
     {
@@ -215,6 +244,19 @@ public static class ProcessOverlap
             {
                 try
                 {
+                    string name = SafeName(p);
+
+                    // Before any handle exists: a kernel anti-cheat client is counted, never opened.
+                    // Protected is true because the refusal is the protection's design, not a missing
+                    // privilege the user could grant by running as administrator.
+                    if (IsAntiCheatProcess(name))
+                    {
+                        protectedCount++;
+                        unreadable++;
+                        blind.Add(new UnreadableProcess(p.Id, name, Protected: true));
+                        continue;
+                    }
+
                     // Least privilege: OpenProcess with query-only rights, not Process.Handle, which
                     // asks for PROCESS_ALL_ACCESS on every process in the list.
                     if (!TryReadAffinity(p.Id, out ulong mask))
@@ -225,10 +267,10 @@ public static class ProcessOverlap
                         bool shielded = IsShielded(p);
                         if (shielded) protectedCount++;
                         unreadable++;
-                        blind.Add(new UnreadableProcess(p.Id, SafeName(p), shielded));
+                        blind.Add(new UnreadableProcess(p.Id, name, shielded));
                         continue;
                     }
-                    rows.Add((p.Id, SafeName(p), mask));
+                    rows.Add((p.Id, name, mask));
                 }
                 catch
                 {

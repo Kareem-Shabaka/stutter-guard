@@ -23,6 +23,25 @@ void Check(string name, bool ok, string detail = "")
     else { failures++; Console.WriteLine("  FAIL  " + name + (detail.Length > 0 ? " -- " + detail : "")); }
 }
 
+/// <summary>True only when the action throws exactly <typeparamref name="T"/>.</summary>
+bool Throws<T>(Action action) where T : Exception
+{
+    try { action(); return false; }
+    catch (T) { return true; }
+    catch { return false; }
+}
+
+/// <summary>True when the generated script contains this text outside a comment line.</summary>
+bool UnguardedLine(string script, string needle) =>
+    script.Split('\n').Any(line => line.Contains(needle, StringComparison.Ordinal) && !line.TrimStart().StartsWith('#'));
+
+/// <summary>Runs the hardened-directory helper and reports whether the folder exists afterwards.</summary>
+bool CreateAndCheck(string dir)
+{
+    DataDirSecurity.EnsureHardenedDataDir(dir);
+    return Directory.Exists(dir);
+}
+
 Console.WriteLine("CpuTopology.Parse");
 {
     // A synthetic 9950X3D: 16 cores with SMT, CCD0 (CPUs 0-15) 96 MB L3, CCD1 (16-31) 32 MB L3.
@@ -298,9 +317,12 @@ Console.WriteLine("Journal");
     string tmp = Path.Combine(Path.GetTempPath(), "dpct-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(tmp);
     var j = new Journal(Path.Combine(tmp, "journal.json"));
-    j.RecordOriginal("t1", "reg", @"HKLM\X|A", true, "DWord", "1");
-    j.RecordOriginal("t1", "reg", @"HKLM\X|A", true, "DWord", "0"); // ignored: first record wins
-    j.RecordOriginal("t2", "reg", @"HKLM\X|A", true, "DWord", "0");
+    // A key the app really journals (GlobalTimerResolutionRequests): JournalTargetValidator only
+    // accepts the audited prefixes, so a synthetic HKLM\X would be refused when the script is built.
+    const string regKey = @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
+    j.RecordOriginal("t1", "reg", regKey + @"|A", true, "DWord", "1");
+    j.RecordOriginal("t1", "reg", regKey + @"|A", true, "DWord", "0"); // ignored: first record wins
+    j.RecordOriginal("t2", "reg", regKey + @"|A", true, "DWord", "0");
     j.MarkApplied("t1");
     j.SetState("plan.tuned", "abc");
     j.Save();
@@ -313,7 +335,8 @@ Console.WriteLine("Journal");
     j2.ClearTweak("t1");
     Check("clear tweak", j2.OriginalsFor("t1").Count == 0 && !j2.IsApplied("t1"));
     string undo = JournalRestorer.BuildUndoScript(j2);
-    Check("undo script has RegSet", undo.Contains("RegSet 'Registry::HKEY_LOCAL_MACHINE\\X' 'A' 'DWord' 0"), undo);
+    Check("undo script has RegSet",
+        undo.Contains("RegSet 'Registry::HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel' 'A' 'DWord' 0"), undo);
     Directory.Delete(tmp, true);
 }
 
@@ -1514,10 +1537,10 @@ Console.WriteLine("Wave 1 (F2.1 / F2.3 / F2.4): write-ahead journal, lockstep un
         j.SidecarWriter = _ => sidecar++;
 
         var txn = j.BeginTransaction("t.wal");
-        j.RecordOriginal("t.wal", "reg", @"HKLM\X|A", true, "DWord", "1");
+        j.RecordOriginal("t.wal", "reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|A", true, "DWord", "1");
         Check("WAL: the record is on disk before the caller mutates anything", new Journal(jf).OriginalsFor("t.wal").Count == 1);
         Check("WAL: the JSON record is written ahead, the sidecar is not (I/O stays halved)", sidecar == 0, sidecar.ToString());
-        j.RecordOriginal("t.wal", "reg", @"HKLM\X|A", true, "DWord", "9");
+        j.RecordOriginal("t.wal", "reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|A", true, "DWord", "9");
         Check("WAL: a repeat of the same target neither records nor re-flushes", sidecar == 0 && j.OriginalsFor("t.wal").Single().Data == "1");
         j.MarkApplied("t.wal");
         j.CommitTransaction(txn);
@@ -1526,7 +1549,7 @@ Console.WriteLine("Wave 1 (F2.1 / F2.3 / F2.4): write-ahead journal, lockstep un
 
         // a second tweak whose Apply throws
         var txn2 = j.BeginTransaction("t.fail");
-        j.RecordOriginal("t.fail", "reg", @"HKLM\X|B", true, "DWord", "0");
+        j.RecordOriginal("t.fail", "reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|B", true, "DWord", "0");
         Check("WAL: the failing tweak's before-state was on disk too", new Journal(jf).OriginalsFor("t.fail").Count == 1);
         bool rolledBack = j.RollbackTransaction(txn2);
         j.Flush();                              // what TweakEngine.Apply does in its finally
@@ -1750,7 +1773,7 @@ Console.WriteLine("Wave 4 (#1): a journal with explicit nulls must not throw");
         Check("nulls are data damage, not an unreadable file", !j.IsDegraded);
         Check("a null State reads as absent", j.GetState("options") is null);
 
-        j.RecordOriginal("t", "reg", @"HKLM\X|A", true, "DWord", "1");
+        j.RecordOriginal("t", "reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power|A", true, "DWord", "1");
         j.MarkApplied("t");
         j.SetState("k", "v");
         j.Flush();
@@ -1787,7 +1810,7 @@ Console.WriteLine("Wave 4 (#2/#5): a degraded journal refuses to be written");
         // The write-ahead step must abort the tweak rather than let it change the system.
         var txn = j.BeginTransaction("t.blocked");
         bool walThrew = false;
-        try { j.RecordOriginal("t.blocked", "reg", @"HKLM\X|Z", true, "DWord", "1"); }
+        try { j.RecordOriginal("t.blocked", "reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|Z", true, "DWord", "1"); }
         catch (InvalidOperationException) { walThrew = true; }
         Check("inside a transaction a failed WAL write throws (the tweak must not run)", walThrew);
         j.RollbackTransaction(txn);
@@ -2316,6 +2339,9 @@ Console.WriteLine("Universal drift across every category (real HKCU key, mutated
     Directory.CreateDirectory(dir);
     string savedDir = Paths.DataDir;
     Paths.DataDir = dir;
+    // These rows are the real tweak classes pointed at a throwaway HKCU hive instead of HKLM; the
+    // validator's production allow list is HKLM-only, so the self-test seam admits this one root.
+    JournalTargetValidator.TestOnlyRegRoots = new[] { @"HKCU\Software\StutterGuardSelfTest" };
     try
     {
         // "Factory" state: every value exists and reads 0, like a driver's default.
@@ -2444,6 +2470,7 @@ Console.WriteLine("Universal drift across every category (real HKCU key, mutated
     }
     finally
     {
+        JournalTargetValidator.TestOnlyRegRoots = Array.Empty<string>();
         Paths.DataDir = savedDir;
         try
         {
@@ -4373,6 +4400,9 @@ Console.WriteLine("MPO: the tweak is gone, the override is offered for removal")
     Directory.CreateDirectory(dir);
     string savedDir = Paths.DataDir;
     Paths.DataDir = dir;
+    // The remover runs against a throwaway HKCU key instead of a display class key; the self-test
+    // seam admits that root so the journaled delete still reverts through the validator.
+    JournalTargetValidator.TestOnlyRegRoots = new[] { @"HKCU\Software\StutterGuardSelfTestMpo" };
     try
     {
         var j = new Journal(Path.Combine(dir, "journal.json"));
@@ -4476,6 +4506,7 @@ Console.WriteLine("MPO: the tweak is gone, the override is offered for removal")
     }
     finally
     {
+        JournalTargetValidator.TestOnlyRegRoots = Array.Empty<string>();
         Paths.DataDir = savedDir;
         try
         {
@@ -5609,6 +5640,191 @@ Console.WriteLine("Row density: the needs-attention filter hides work already do
     {
         Paths.DataDir = savedDir;
         try { Directory.Delete(dir, true); } catch { }
+    }
+}
+Console.WriteLine("Security #1: journal targets are validated and the data folder is hardened");
+{
+    string dataDir = Path.Combine(Path.GetTempPath(), "dpc-sec-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dataDir);
+    try
+    {
+        // ---------------------------------------------------------------- normal: every kind the app records
+        const string gpuClass = @"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000";
+        const string nicClass = @"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\0001";
+        const string pnp = @"HKLM\SYSTEM\CurrentControlSet\Enum\PCI\VEN_1002&DEV_7550&SUBSYS_06131043&REV_C0\6&18FCC1A5&0&00000009\Device Parameters\Interrupt Management\Affinity Policy";
+        string[] realRegTargets =
+        {
+            gpuClass + "|DisableDMACopy",
+            nicClass + "|*RssBaseProcNumber",
+            pnp + "|DevicePolicy",
+            pnp.Replace("Affinity Policy", "MessageSignaledInterruptProperties") + "|MSISupported",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers|OverlayTestMode",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|GlobalTimerResolutionRequests",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power|HiberbootEnabled",
+        };
+        foreach (string t in realRegTargets)
+            Check("every real reg prefix is accepted: " + t[(t.IndexOf('|') + 1)..], JournalTargetValidator.IsAllowed("reg", t, dataDir), t);
+
+        Check("file inside the data folder is accepted",
+            JournalTargetValidator.IsAllowed("file", Path.Combine(dataDir, "Backups", "x.reg"), dataDir));
+        Check("the installed app executable is accepted",
+            JournalTargetValidator.IsAllowed("file", Paths.InstalledExe, dataDir), Paths.InstalledExe);
+        Check("the installed timer tool is accepted",
+            JournalTargetValidator.IsAllowed("file", Paths.InstalledTimerExe, dataDir), Paths.InstalledTimerExe);
+        Check("the app's own boot task path is accepted",
+            JournalTargetValidator.IsAllowed("task", TaskSched.FullPath("Timer resolution"), dataDir));
+        Check("a catalog task path is accepted",
+            JournalTargetValidator.IsAllowed("task-enabled", @"\Microsoft\Windows\Multimedia\SystemSoundsService", dataDir));
+        foreach (string svc in new[] { "SysMain", "edgeupdate", "AdobeARMservice", "LightingService" })
+            Check("service name accepted: " + svc, JournalTargetValidator.IsAllowed("svc", svc, dataDir), svc);
+        var scheme = Guid.NewGuid();
+        Check("power target is accepted",
+            JournalTargetValidator.IsAllowed("power", JournalRestorer.PowerTarget(scheme, scheme, scheme, false), dataDir));
+        Check("power-active is accepted", JournalTargetValidator.IsAllowed("power-active", "active", dataDir));
+        Check("plan-created is accepted", JournalTargetValidator.IsAllowed("plan-created", scheme.ToString(), dataDir));
+        Check("devicepower is accepted", JournalTargetValidator.IsAllowed("devicepower", "devices", dataDir));
+        Check("restorepoint drive is accepted", JournalTargetValidator.IsAllowed("restorepoint", "C:", dataDir));
+        Check("no other kind is accepted", !JournalTargetValidator.IsAllowed("shell", "calc.exe", dataDir) &&
+                                           !JournalTargetValidator.IsAllowed("", "x", dataDir) &&
+                                           !JournalTargetValidator.IsAllowed("reg", null, dataDir));
+
+        Check("power data must be an unsigned decimal", JournalTargetValidator.IsAllowedData("power", null, "50") &&
+                                                        !JournalTargetValidator.IsAllowedData("power", null, "50; calc.exe"));
+        Check("power-active data must be a GUID", JournalTargetValidator.IsAllowedData("power-active", null, scheme.ToString()) &&
+                                                  !JournalTargetValidator.IsAllowedData("power-active", null, "x; calc.exe"));
+        Check("svc data must be Start|Delayed", JournalTargetValidator.IsAllowedData("svc", null, "2|1") &&
+                                                JournalTargetValidator.IsAllowedData("svc", null, "2|") &&
+                                                !JournalTargetValidator.IsAllowedData("svc", null, "2; calc.exe"));
+        Check("a reg entry with no old value carries no data", JournalTargetValidator.IsAllowedData("reg", null, null) &&
+                                                               !JournalTargetValidator.IsAllowedData("reg", "DWord", null));
+
+        // ---------------------------------------------------------------- hostile file targets
+        string outside = Path.Combine(Path.GetTempPath(), "dpc-sec-outside-" + Guid.NewGuid().ToString("N") + ".txt");
+        string traversal = Path.Combine(dataDir, "..", "..", "Windows", "win.ini");
+        string ads = Path.Combine(dataDir, "foo.txt:ads");
+        Check("System32 is refused", !JournalTargetValidator.IsAllowed("file", @"C:\Windows\System32\cmd.exe", dataDir));
+        Check("parent traversal is refused", !JournalTargetValidator.IsAllowed("file", traversal, dataDir), traversal);
+        Check("an alternate data stream is refused", !JournalTargetValidator.IsAllowed("file", ads, dataDir), ads);
+        Check("a space-padded parent segment (Win32 trims it to ..) is refused",
+            !JournalTargetValidator.IsAllowed("file", Path.Combine(dataDir, ".. ", "Windows", "win.ini"), dataDir));
+        Check("a dots-only segment is refused",
+            !JournalTargetValidator.IsAllowed("file", Path.Combine(dataDir, "...", "win.ini"), dataDir));
+        Check("the data folder itself is not a file target", !JournalTargetValidator.IsAllowed("file", dataDir, dataDir));
+
+        // The restore path must refuse it too, and the outside file must still be there afterwards.
+        File.WriteAllText(outside, "keep me");
+        bool refusedRestore = false;
+        try
+        {
+            JournalRestorer.Restore(new JournalEntry { Kind = "file", Target = outside, Existed = false }, dataDir);
+        }
+        catch (InvalidOperationException) { refusedRestore = true; }
+        Check("restore refuses to delete a file outside the data folder", refusedRestore);
+        Check("...and the file is still there", File.Exists(outside) && File.ReadAllText(outside) == "keep me");
+        try { File.Delete(outside); } catch { }
+
+        // Positive control: a file the journal legitimately created inside the data folder is deleted.
+        string inside = Path.Combine(dataDir, "created-by-app.txt");
+        File.WriteAllText(inside, "x");
+        JournalRestorer.Restore(new JournalEntry { Kind = "file", Target = inside, Existed = false }, dataDir);
+        Check("a recorded file inside the data folder is still deleted", !File.Exists(inside));
+
+        // ---------------------------------------------------------------- hostile registry targets
+        Check("HKLM\\SAM is refused", !JournalTargetValidator.IsAllowed("reg", @"HKLM\SAM\SAM|x", dataDir));
+        Check("a Run key is refused",
+            !JournalTargetValidator.IsAllowed("reg", @"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|evil", dataDir));
+        Check("the Services hive is not a reg target",
+            !JournalTargetValidator.IsAllowed("reg", @"HKLM\SYSTEM\CurrentControlSet\Services\Evil|Start", dataDir));
+        Check(".. in a registry key is refused",
+            !JournalTargetValidator.IsAllowed("reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Class\..\..\..\SAM|evil", dataDir));
+        Check("a NUL byte in a registry target is refused",
+            !JournalTargetValidator.IsAllowed("reg", gpuClass + "|ev\0il", dataDir));
+        Check("a newline in a registry target is refused",
+            !JournalTargetValidator.IsAllowed("reg", gpuClass + "|evil\nWrite-Host x", dataDir));
+        Check("a semicolon in a registry value name is refused",
+            !JournalTargetValidator.IsAllowed("reg", gpuClass + "|evil; calc.exe", dataDir));
+        Check("restore refuses a Run key without touching it",
+            Throws<InvalidOperationException>(() => JournalRestorer.Restore(
+                new JournalEntry { Kind = "reg", Target = @"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|evil" }, dataDir)));
+
+        // ---------------------------------------------------------------- hostile svc / task / comment injection
+        Check("a service name with a command separator is refused",
+            !JournalTargetValidator.IsAllowed("svc", "SysMain; calc.exe", dataDir));
+        Check("a service name with a newline is refused",
+            !JournalTargetValidator.IsAllowed("svc", "SysMain\ncalc.exe", dataDir));
+        Check("a task path with $(...) is refused",
+            !JournalTargetValidator.IsAllowed("task", @"\Evil\$(calc.exe)", dataDir));
+        Check("a task path with a newline is refused",
+            !JournalTargetValidator.IsAllowed("task-enabled", "\\Evil\r\ncalc.exe", dataDir));
+
+        string jf = Path.Combine(dataDir, "journal.json");
+        var hostile = new Journal(jf);
+        hostile.RecordOriginal("svc.evil", "svc", "SysMain; calc.exe", true, null, "2|");
+        hostile.RecordOriginal("task.evil", "task", @"\Evil\$(calc.exe)", false, null, null);
+        hostile.RecordOriginal("reg.evil", "reg", @"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|evil", true, "DWord", "0");
+        // A newline in the tweak id would end the comment and start a command.
+        hostile.RecordOriginal("id\r\nWrite-Host INJECTED_MARKER", "reg",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|Fine", true, "DWord", "1");
+        string hostileScript = JournalRestorer.BuildUndoScript(hostile);
+        Check("the script names each refused entry", hostileScript.Contains("# REFUSED (disallowed target)"), hostileScript);
+        Check("no refused entry becomes an uncommented command",
+            !UnguardedLine(hostileScript, "calc.exe") && !UnguardedLine(hostileScript, "INJECTED_MARKER"), hostileScript);
+        Check("the legitimate entry in the same journal is still undone",
+            hostileScript.Contains("HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel' 'Fine'"), hostileScript);
+        Check("a comment never spans two lines: the id's newline was flattened",
+            hostileScript.Contains("# id  Write-Host INJECTED_MARKER"), hostileScript);
+
+        // ---------------------------------------------------------------- reparse point guard
+        string real = Path.Combine(Path.GetTempPath(), "dpc-sec-real-" + Guid.NewGuid().ToString("N"));
+        string link = Path.Combine(Path.GetTempPath(), "dpc-sec-link-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(real);
+        Check("a plain folder is not a reparse point", !DataDirSecurity.IsReparsePoint(real));
+        Check("a missing path is not a reparse point", !DataDirSecurity.IsReparsePoint(Path.Combine(real, "nope")));
+        bool junction = false;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + real + "\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using var proc = System.Diagnostics.Process.Start(psi);
+            proc?.WaitForExit(15000);
+            junction = Directory.Exists(link);
+        }
+        catch { /* no junction support in this environment: the checks below are skipped */ }
+        if (junction)
+        {
+            Check("a junction is detected", DataDirSecurity.IsReparsePoint(link));
+            Check("EnsureNotReparsePoint refuses a junction",
+                Throws<InvalidOperationException>(() => DataDirSecurity.EnsureNotReparsePoint(link, "test folder")));
+            Check("EnsureHardenedDataDir refuses a junctioned data folder",
+                Throws<InvalidOperationException>(() => DataDirSecurity.EnsureHardenedDataDir(link)));
+            try { Directory.Delete(link); } catch { }
+        }
+        else
+        {
+            Console.WriteLine("  skip  junction creation is not available here (the attribute check still covers a plain folder)");
+        }
+        Check("a missing data folder is created when it is under temp",
+            CreateAndCheck(Path.Combine(real, "new")));
+        try { Directory.Delete(real, true); } catch { }
+
+        // ---------------------------------------------------------------- anti-cheat skip (Issue #3)
+        Check("vgc is an anti-cheat process", ProcessOverlap.IsAntiCheatProcess("vgc"));
+        Check("EasyAntiCheat_EOS is an anti-cheat process", ProcessOverlap.IsAntiCheatProcess("EasyAntiCheat_EOS"));
+        Check("the check is case-insensitive and tolerates .exe",
+            ProcessOverlap.IsAntiCheatProcess("VGC") && ProcessOverlap.IsAntiCheatProcess("easyanticheat_eos.exe"));
+        Check("notepad is opened normally", !ProcessOverlap.IsAntiCheatProcess("notepad"));
+        Check("null, empty and whitespace are not anti-cheat", !ProcessOverlap.IsAntiCheatProcess(null) &&
+                                                             !ProcessOverlap.IsAntiCheatProcess("") &&
+                                                             !ProcessOverlap.IsAntiCheatProcess("   "));
+    }
+    finally
+    {
+        try { Directory.Delete(dataDir, true); } catch { }
     }
 }
 Console.WriteLine($"{passed} passed, {failures} failed");
