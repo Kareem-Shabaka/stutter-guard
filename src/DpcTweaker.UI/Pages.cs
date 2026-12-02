@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Globalization;
 using DpcTweaker.Core;
 using DpcTweaker.Core.Detection;
@@ -6,6 +7,7 @@ using DpcTweaker.Core.Diagnostics;
 using DpcTweaker.Core.Infra;
 using DpcTweaker.Core.Interrupts;
 using DpcTweaker.Core.Model;
+using DpcTweaker.Core.Native;
 using DpcTweaker.Core.Reports;
 using DpcTweaker.Core.Tweaks;
 
@@ -66,6 +68,48 @@ public sealed class InfoLine
     public string Value { get; }
 }
 
+/// <summary>
+/// One row of the driver latency table: what one trace attributed to one driver, already formatted
+/// for display. <see cref="OverBudget"/> is the only judgement the row carries, and it is the whole
+/// point of the table: a row is flagged when a single DPC or ISR crossed Microsoft's budget, not when
+/// the driver happens to be busy.
+/// </summary>
+public sealed class EtwDriverRow
+{
+    public EtwDriverRow(DriverEtwStats stats)
+    {
+        Driver = stats.Name;
+        MobilityText = stats.Mobility switch
+        {
+            DriverMobility.Movable => "Movable",
+            DriverMobility.Unmovable => "Unmovable",
+            _ => "Unknown",
+        };
+        MaxDpcText = FormatUs(stats.MaxDpcUs);
+        P99DpcText = FormatUs(stats.P99DpcUs);
+        MaxIsrText = FormatUs(stats.MaxIsrUs);
+        CountText = (stats.DpcCount + stats.IsrCount).ToString("N0", CultureInfo.CurrentCulture);
+        CpusText = stats.CpusSeen.Count == 0
+            ? "-"
+            : string.Join(", ", stats.CpusSeen.Take(8)) +
+              (stats.CpusSeen.Count > 8 ? " +" + (stats.CpusSeen.Count - 8).ToString(CultureInfo.CurrentCulture) : "");
+        OverBudget = stats.MaxDpcUs > EtwDpcTracer.DpcBudgetUs || stats.MaxIsrUs > EtwDpcTracer.IsrBudgetUs;
+    }
+
+    public string Driver { get; }
+    public string MobilityText { get; }
+    public string MaxDpcText { get; }
+    public string P99DpcText { get; }
+    public string MaxIsrText { get; }
+    public string CountText { get; }
+    public string CpusText { get; }
+    public bool OverBudget { get; }
+
+    /// <summary>Microseconds with the unit, in the same form the rest of the page uses.</summary>
+    public static string FormatUs(double microseconds) =>
+        microseconds.ToString("0.0", CultureInfo.CurrentCulture) + " \u00B5s";
+}
+
 public sealed class HomePageViewModel : PageViewModel
 {
     private readonly MainViewModel _main;
@@ -92,6 +136,8 @@ public sealed class HomePageViewModel : PageViewModel
         RemoveMpoCommand = new RelayCommand(() => _ = RemoveMpoAsync(), () => HasMpoOverride && !Busy);
         KeepMpoCommand = new RelayCommand(KeepMpo, () => HasMpoOverride && !Busy);
         RunTriageCommand = new RelayCommand(() => _ = RunTriageAsync(), () => !Busy);
+        RunEtwTraceCommand = new RelayCommand(StartEtwTrace, () => !RunningEtwTrace);
+        StopEtwTraceCommand = new RelayCommand(StopEtwTrace, () => RunningEtwTrace);
     }
 
     private DriftReport _drift = DriftReport.Clean;
@@ -227,6 +273,245 @@ public sealed class HomePageViewModel : PageViewModel
             Busy = false;
             RunTriageCommand.Refresh();
         }
+    }
+
+    // ---------------------------------------------------------------- driver latency trace (ETW)
+
+    /// <summary>
+    /// Fixed capture length. The card answers one question - which driver is spiking right now - and a
+    /// trace that could keep running is the background monitor this app promises not to be.
+    /// </summary>
+    private const int EtwTraceSeconds = 30;
+
+    /// <summary>
+    /// ERROR_CTX_CLOSE_PENDING: what ProcessTrace returns when the session is stopped from another
+    /// thread. It is the normal result of a deliberate stop, so it is not reported as a failure.
+    /// </summary>
+    private const uint ErrorCtxClosePending = 7005;
+
+    private CancellationTokenSource? _etwCts;
+    private bool _runningEtwTrace;
+    private string _etwStatus = "";
+    private string _etwSummaryLine = "";
+    private bool _hasEtwResults;
+
+    /// <summary>The top drivers from the last trace, worst DPC first.</summary>
+    public ObservableCollection<EtwDriverRow> EtwDrivers { get; } = new();
+
+    public bool RunningEtwTrace
+    {
+        get => _runningEtwTrace;
+        private set
+        {
+            if (!Set(ref _runningEtwTrace, value)) return;
+            RunEtwTraceCommand.Refresh();
+            StopEtwTraceCommand.Refresh();
+        }
+    }
+
+    /// <summary>What the trace is doing right now, or exactly why it could not start.</summary>
+    public string EtwStatus
+    {
+        get => _etwStatus;
+        private set => Set(ref _etwStatus, value);
+    }
+
+    /// <summary>The numbers, in one sentence: window, event count, drivers, and how many crossed a budget.</summary>
+    public string EtwSummaryLine
+    {
+        get => _etwSummaryLine;
+        private set => Set(ref _etwSummaryLine, value);
+    }
+
+    public bool HasEtwResults
+    {
+        get => _hasEtwResults;
+        private set => Set(ref _hasEtwResults, value);
+    }
+
+    public RelayCommand RunEtwTraceCommand { get; }
+    public RelayCommand StopEtwTraceCommand { get; }
+
+    /// <summary>
+    /// Starts the one capture the user asked for. Nothing here runs on its own: no timer, no startup
+    /// hook, no retry. The worker itself stops the session, so both the clock reaching zero and Cancel
+    /// end the trace rather than leaving it running; the tracer is disposed in the worker's finally.
+    /// </summary>
+    private void StartEtwTrace()
+    {
+        if (RunningEtwTrace) return;
+
+        _etwCts = new CancellationTokenSource();
+        RunningEtwTrace = true;
+        EtwStatus = "Starting the kernel trace...";
+        EtwSummaryLine = "";
+        EtwDrivers.Clear();
+        HasEtwResults = false;
+
+        CancellationToken token = _etwCts.Token;
+        _ = Task.Run(() => TraceWorker(token));
+    }
+
+    /// <summary>Cancels early; whatever was captured still gets summarized if a second has passed.</summary>
+    private void StopEtwTrace() => _etwCts?.Cancel();
+
+    private void TraceWorker(CancellationToken token)
+    {
+        EtwDpcTracer? tracer = null;
+        try
+        {
+            tracer = EtwDpcTracer.TryStart(out string? error);
+            if (tracer is null)
+            {
+                // Fail closed. An unelevated process, a refused session or a bad structure layout all
+                // arrive here, and none of them may look like a machine with nothing to report.
+                string reason = string.IsNullOrWhiteSpace(error)
+                    ? "Windows refused the trace session and returned no reason."
+                    : error;
+                PostEtw(() =>
+                {
+                    EtwStatus = "The trace did not start. " + reason;
+                    EtwSummaryLine = "No events were captured, so this is not evidence that any driver is fine.";
+                });
+                return;
+            }
+
+            long startQpc = Stopwatch.GetTimestamp();
+            while (true)
+            {
+                double elapsed = Stopwatch.GetElapsedTime(startQpc).TotalSeconds;
+                if (elapsed >= EtwTraceSeconds || token.IsCancellationRequested) break;
+
+                int remaining = (int)Math.Ceiling(EtwTraceSeconds - elapsed);
+                if (remaining < 1) remaining = 1;
+                PostEtw(() => EtwStatus =
+                    $"Capturing kernel ISR/DPC events... {remaining} s left. Leave the PC doing what it normally does.");
+                token.WaitHandle.WaitOne(500);
+            }
+
+            bool stoppedEarly = token.IsCancellationRequested;
+            EtwTraceCapture capture = tracer.StopAndSummarize();
+            ApplyEtwCapture(capture, stoppedEarly);
+        }
+        catch (Exception ex)
+        {
+            PostEtw(() =>
+            {
+                EtwStatus = "The trace failed: " + ex.Message;
+                EtwSummaryLine = "No usable data was produced; treat this as a failed trace, not a quiet machine.";
+                EtwDrivers.Clear();
+                HasEtwResults = false;
+            });
+            Log.Error("ETW trace failed: " + ex);
+        }
+        finally
+        {
+            // Always: the session is stopped and its buffers freed even when the trace threw.
+            tracer?.Dispose();
+            PostEtw(FinishEtwTrace);
+        }
+    }
+
+    /// <summary>
+    /// Turns a finished capture into the table and the two lines under it. Runs on the trace thread;
+    /// only the posting touches bound state.
+    /// </summary>
+    private void ApplyEtwCapture(EtwTraceCapture capture, bool stoppedEarly)
+    {
+        uint status = capture.ProcessTraceStatus;
+        bool cleanStop = status == 0 || status == ErrorCtxClosePending;
+        double seconds = capture.Summary.ElapsedSeconds;
+
+        if (stoppedEarly && seconds < 1.0)
+        {
+            PostEtw(() =>
+            {
+                EtwStatus = "Stopped before a full second had passed, so nothing was measured.";
+                EtwSummaryLine = "";
+                EtwDrivers.Clear();
+                HasEtwResults = false;
+            });
+            return;
+        }
+
+        if (!cleanStop && capture.Summary.SampleCount == 0)
+        {
+            // An empty summary after a bad ProcessTrace return is a failed trace. Reporting it as
+            // "no drivers over budget" would be the exact lie this page exists to avoid.
+            PostEtw(() =>
+            {
+                EtwStatus = $"The trace stopped with Windows error {status} (0x{status:X8}), so no ISR/DPC event was captured.";
+                EtwSummaryLine = "No data. Nothing here can be read as a verdict on any driver.";
+                EtwDrivers.Clear();
+                HasEtwResults = false;
+            });
+            return;
+        }
+
+        EtwTraceSummary summary = capture.Summary;
+        int events = summary.SampleCount;
+        int drivers = summary.Drivers.Count;
+        int overBudget = summary.Drivers.Count(d =>
+            d.MaxDpcUs > EtwDpcTracer.DpcBudgetUs || d.MaxIsrUs > EtwDpcTracer.IsrBudgetUs);
+
+        List<EtwDriverRow> rows = summary.Drivers
+            .OrderByDescending(d => d.MaxDpcUs)
+            .ThenByDescending(d => d.MaxIsrUs)
+            .ThenBy(d => d.Name, StringComparer.Ordinal)
+            .Take(15)
+            .Select(d => new EtwDriverRow(d))
+            .ToList();
+
+        string budgetText = "Budgets: " + EtwDriverRow.FormatUs(EtwDpcTracer.DpcBudgetUs) + " per DPC, " +
+                            EtwDriverRow.FormatUs(EtwDpcTracer.IsrBudgetUs) + " per ISR.";
+        string summaryText;
+        if (events == 0)
+        {
+            summaryText = seconds.ToString("0.0", CultureInfo.CurrentCulture) +
+                          " s captured no ISR/DPC events at all. That is an empty trace, not a clean bill of health: " +
+                          "nothing was attributed and nothing was checked.";
+        }
+        else
+        {
+            summaryText = seconds.ToString("0.0", CultureInfo.CurrentCulture) + " s, " +
+                          events.ToString("N0", CultureInfo.CurrentCulture) + " ISR/DPC events, " +
+                          drivers.ToString(CultureInfo.CurrentCulture) + " driver(s) seen, " +
+                          overBudget.ToString(CultureInfo.CurrentCulture) + " over budget " +
+                          (overBudget > 0
+                              ? "(a single DPC or ISR ran longer than Microsoft's budget). "
+                              : "(every peak stayed inside Microsoft's budget). ") +
+                          budgetText;
+            if (capture.SamplesDropped > 0)
+                summaryText += " " + capture.SamplesDropped.ToString("N0", CultureInfo.CurrentCulture) +
+                               " samples past the retention cap were dropped; the per-driver totals are still complete.";
+        }
+
+        string statusText;
+        if (!cleanStop)
+            statusText = $"The trace ended with Windows error {status} (0x{status:X8}); the rows below are what arrived before it stopped.";
+        else if (stoppedEarly)
+            statusText = "Stopped early after " + seconds.ToString("0.0", CultureInfo.CurrentCulture) +
+                         " s. The rows below are what was captured so far. Nothing is running now.";
+        else
+            statusText = $"Finished the {EtwTraceSeconds} s capture. Nothing is running now.";
+
+        PostEtw(() =>
+        {
+            EtwDrivers.Clear();
+            foreach (EtwDriverRow row in rows) EtwDrivers.Add(row);
+            EtwStatus = statusText;
+            EtwSummaryLine = summaryText;
+            HasEtwResults = rows.Count > 0;
+        });
+    }
+
+    private void PostEtw(Action action) => _main.Ui.Post(action);
+
+    private void FinishEtwTrace()
+    {
+        _etwCts?.Dispose();
+        _etwCts = null;
+        RunningEtwTrace = false;
     }
 
     // ---------------------------------------------------------------- MPO override

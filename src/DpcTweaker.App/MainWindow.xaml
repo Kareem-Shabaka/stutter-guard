@@ -493,6 +493,80 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- Driver latency trace: an explicit 30-second kernel ISR/DPC capture, started by a
+                         button and ended by the clock. The table is a plain ItemsControl inside the page
+                         ScrollViewer on purpose: a second scroll region here would trap the mouse wheel,
+                         and a star-sized row inside one would measure at zero height. -->
+                    <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="Driver latency trace (ETW)" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
+                            <TextBlock Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       Text="On-demand 30 s kernel ISR/DPC capture. Runs only while started; attributes spikes to the exact driver against Microsoft's 100 &#x00B5;s DPC / 25 &#x00B5;s ISR budgets." />
+                            <WrapPanel Margin="0,10,0,0">
+                                <Button Content="Start 30 s trace" Command="{Binding RunEtwTraceCommand}" Padding="16,6" FontWeight="SemiBold" Margin="0,0,8,6" />
+                                <Button Content="Stop" Command="{Binding StopEtwTraceCommand}" Padding="14,6" Margin="0,0,8,6"
+                                        Visibility="{Binding RunningEtwTrace, Converter={StaticResource BoolToVis}}"
+                                        ToolTip="Stops the trace now and keeps what it has measured so far." />
+                            </WrapPanel>
+                            <TextBlock Text="{Binding EtwStatus}" TextWrapping="Wrap" Style="{StaticResource Secondary}" Margin="0,4,0,0" />
+                            <TextBlock Text="{Binding EtwSummaryLine}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                            <StackPanel Margin="0,10,0,0" Grid.IsSharedSizeScope="True"
+                                        Visibility="{Binding HasEtwResults, Converter={StaticResource BoolToVis}}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="EtwDriver" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="EtwMobility" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="EtwMaxDpc" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="EtwP99Dpc" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="EtwMaxIsr" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="EtwCount" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="EtwCpus" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Driver" Style="{StaticResource Secondary}" MinWidth="200" Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="1" Text="Mobility" Style="{StaticResource Secondary}" MinWidth="90" Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="2" Text="Max DPC" Style="{StaticResource Secondary}" MinWidth="90" Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="3" Text="P99 DPC" Style="{StaticResource Secondary}" MinWidth="90" Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="4" Text="Max ISR" Style="{StaticResource Secondary}" MinWidth="90" Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="5" Text="Count" Style="{StaticResource Secondary}" MinWidth="70" Margin="0,0,12,0" />
+                                    <TextBlock Grid.Column="6" Text="CPUs" Style="{StaticResource Secondary}" MinWidth="120" />
+                                </Grid>
+                                <ItemsControl ItemsSource="{Binding EtwDrivers}" Margin="0,4,0,0">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,3,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="EtwDriver" />
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="EtwMobility" />
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="EtwMaxDpc" />
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="EtwP99Dpc" />
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="EtwMaxIsr" />
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="EtwCount" />
+                                                    <ColumnDefinition Width="Auto" SharedSizeGroup="EtwCpus" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="DriverCell" Grid.Column="0" Text="{Binding Driver}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+                                                <TextBlock Grid.Column="1" Text="{Binding MobilityText}" Margin="0,0,12,0" />
+                                                <TextBlock x:Name="MaxDpcCell" Grid.Column="2" Text="{Binding MaxDpcText}" Margin="0,0,12,0" />
+                                                <TextBlock Grid.Column="3" Text="{Binding P99DpcText}" Margin="0,0,12,0" />
+                                                <TextBlock x:Name="MaxIsrCell" Grid.Column="4" Text="{Binding MaxIsrText}" Margin="0,0,12,0" />
+                                                <TextBlock Grid.Column="5" Text="{Binding CountText}" Margin="0,0,12,0" />
+                                                <TextBlock Grid.Column="6" Text="{Binding CpusText}" TextWrapping="Wrap" />
+                                            </Grid>
+                                            <DataTemplate.Triggers>
+                                                <!-- Out of budget is the one thing here worth colour: the number
+                                                     itself is a measurement, a peak past 100/25 us is a finding. -->
+                                                <DataTrigger Binding="{Binding OverBudget}" Value="True">
+                                                    <Setter TargetName="DriverCell" Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                                    <Setter TargetName="MaxDpcCell" Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                                    <Setter TargetName="MaxIsrCell" Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
                     <!-- MPO: an overlay override is still on this machine from an older version or another tool. -->
                     <Border Style="{StaticResource Card}" Margin="0,0,0,12"
                             Visibility="{Binding HasMpoOverride, Converter={StaticResource BoolToVis}}">
