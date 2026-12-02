@@ -6145,6 +6145,198 @@ Console.WriteLine("Kernel ETW: verified x64 layout");
         Console.WriteLine("  skip  the ETW layouts are x64 only and this self test is running as 32-bit");
 }
 
+// ---------------------------------------------------------------- ETW wired into the benchmark and planner
+
+Console.WriteLine("ETW-adjusted speed: exact overlap first, counter fallback otherwise");
+{
+    Check("exact ETW stolen time is subtracted in milliseconds",
+        CoreBenchmark.AdjustSpeedMs(20.0, 2000.0, 40.0, 40.0) == 18.0,
+        CoreBenchmark.AdjustSpeedMs(20.0, 2000.0, 40.0, 40.0).ToString("0.###"));
+
+    Check("stolen time never removes more than half the measured speed",
+        CoreBenchmark.AdjustSpeedMs(10.0, 8000.0, 0, 0) == 5.0,
+        CoreBenchmark.AdjustSpeedMs(10.0, 8000.0, 0, 0).ToString("0.###"));
+    Check("the 50% clamp holds for an absurd overlap too",
+        CoreBenchmark.AdjustSpeedMs(10.0, 1_000_000.0, 0, 0) == 5.0,
+        CoreBenchmark.AdjustSpeedMs(10.0, 1_000_000.0, 0, 0).ToString("0.###"));
+
+    Check("no ETW figure falls back to IsrPercent + DpcPercent",
+        CoreBenchmark.AdjustSpeedMs(20.0, null, 10.0, 10.0) == 16.0,
+        CoreBenchmark.AdjustSpeedMs(20.0, null, 10.0, 10.0).ToString("0.###"));
+    Check("the counter fallback keeps its 50% ceiling",
+        CoreBenchmark.AdjustSpeedMs(20.0, null, 80.0, 80.0) == 10.0,
+        CoreBenchmark.AdjustSpeedMs(20.0, null, 80.0, 80.0).ToString("0.###"));
+
+    Check("a NaN stolen figure falls back instead of poisoning the score",
+        CoreBenchmark.AdjustSpeedMs(20.0, double.NaN, 10.0, 10.0) == 16.0,
+        CoreBenchmark.AdjustSpeedMs(20.0, double.NaN, 10.0, 10.0).ToString("0.###"));
+    Check("an infinite stolen figure falls back",
+        CoreBenchmark.AdjustSpeedMs(20.0, double.PositiveInfinity, 10.0, 10.0) == 16.0);
+    Check("a negative stolen figure falls back",
+        CoreBenchmark.AdjustSpeedMs(20.0, -500.0, 10.0, 10.0) == 16.0,
+        CoreBenchmark.AdjustSpeedMs(20.0, -500.0, 10.0, 10.0).ToString("0.###"));
+    Check("zero stolen time is exact and subtracts nothing",
+        CoreBenchmark.AdjustSpeedMs(20.0, 0.0, 40.0, 40.0) == 20.0);
+}
+
+Console.WriteLine("ETW de-contamination: overlapped wake samples are excluded, percentiles stay meaningful");
+{
+    const long freq = 10_000_000; // 100 ns QPC ticks
+    var windows = new List<(long StartQpc, long EndQpc, double LateUs)>();
+    for (int i = 0; i < 100; i++)
+        windows.Add((i * 10_000_000L, i * 10_000_000L + 500, i == 50 ? 5000.0 : 10.0));
+    // One DPC on CPU 0 covering the spike at index 50, and nothing else.
+    var etw = new List<EtwSample>
+    {
+        new(EtwEventKind.Dpc, 0, 50 * 10_000_000L, 50 * 10_000_000L + 400, 0x1000),
+    };
+    var (clean, contaminated) = CoreBenchmark.FilterContaminatedWakeSamples(windows, etw, freq);
+    Check("the overlapped wake sample is counted", contaminated == 1, contaminated.ToString());
+    Check("the overlapped wake sample is removed", clean.Count == 99, clean.Count.ToString());
+    Check("a clean median ignores the spike", clean.OrderBy(x => x).ElementAt(clean.Count / 2) == 10.0);
+    Check("a clean p99 ignores the spike",
+        clean.OrderBy(x => x).ElementAt((int)((clean.Count - 1) * 0.99)) == 10.0,
+        clean.OrderBy(x => x).ElementAt((int)((clean.Count - 1) * 0.99)).ToString("0.#"));
+    Check("a clean maximum ignores the spike", clean.Max() == 10.0, clean.Max().ToString("0.#"));
+
+    var mostlyDirty = new List<(long StartQpc, long EndQpc, double LateUs)>();
+    for (int i = 0; i < 10; i++)
+        mostlyDirty.Add((i * 10_000_000L, i * 10_000_000L + 500, i == 0 ? 10.0 : 9000.0));
+    var dirtyEtw = new List<EtwSample>();
+    for (int i = 1; i < 10; i++)
+        dirtyEtw.Add(new EtwSample(EtwEventKind.Isr, 0, i * 10_000_000L, i * 10_000_000L + 100, 0x2000));
+    var (kept, flagged) = CoreBenchmark.FilterContaminatedWakeSamples(mostlyDirty, dirtyEtw, freq);
+    Check("the fallback keeps every sample when more than 80% are contaminated", kept.Count == 10, kept.Count.ToString());
+    Check("...and still reports how many were contaminated", flagged == 9, flagged.ToString());
+    Check("...so the highest sample survives in the fallback", kept.Max() == 9000.0, kept.Max().ToString("0.#"));
+
+    var four = new List<(long StartQpc, long EndQpc, double LateUs)>
+    {
+        (0, 500, 10.0), (1_000_000, 1_000_500, 11.0), (2_000_000, 2_000_500, 12.0), (3_000_000, 3_000_500, 13.0),
+    };
+    var (small, smallFlagged) = CoreBenchmark.FilterContaminatedWakeSamples(four, new List<EtwSample>(), freq);
+    Check("fewer than five samples fall back to all of them", small.Count == 4, small.Count.ToString());
+    Check("...with no contamination claimed", smallFlagged == 0, smallFlagged.ToString());
+
+    var (all, none) = CoreBenchmark.FilterContaminatedWakeSamples(windows, new List<EtwSample>(), freq);
+    Check("an empty ETW list keeps every sample", all.Count == 100, all.Count.ToString());
+    Check("...and reports no contamination", none == 0, none.ToString());
+}
+
+Console.WriteLine("Planner: sustained unmovable kernel load is a soft, non-circular penalty");
+{
+    BenchResult Bench(bool etwUsed, double unmovable16, double dpc16, double? stolen16)
+    {
+        var b = new BenchResult { When = DateTime.Now, SamplesPerCore = 1000, EtwUsed = etwUsed };
+        b.Cores.Add(new CoreScore
+        {
+            Cpu = 16, SpeedMs = 20.0, WakeMedianUs = 10.0, WakeP99Us = 100.0,
+            IsrPercent = 0, DpcPercent = dpc16, EtwStolenSpeedUs = stolen16,
+            UnmovableDpcUsPerSec = unmovable16,
+        });
+        b.Cores.Add(new CoreScore
+        {
+            Cpu = 18, SpeedMs = 20.0, WakeMedianUs = 10.0, WakeP99Us = 100.0,
+            IsrPercent = 0, DpcPercent = 0, EtwStolenSpeedUs = stolen16 is null ? null : 0.0,
+            UnmovableDpcUsPerSec = 0,
+        });
+        return b;
+    }
+    var two = new List<(int Cpu, int Sched)> { (16, 0), (18, 0) };
+
+    var dirty = AffinityPlanner.RankByBenchmark(two, Bench(true, 2000.0, 0, 0.0), false);
+    Check("a core carrying 2000 us/s of unmovable load ranks below a clean one",
+        dirty.SequenceEqual(new[] { 18, 16 }), string.Join(",", dirty));
+
+    var legacy = AffinityPlanner.RankByBenchmark(two, Bench(false, 2000.0, 0, null), false);
+    Check("with EtwUsed false the same data changes no ranking",
+        legacy.SequenceEqual(new[] { 16, 18 }), string.Join(",", legacy));
+
+    var movable = AffinityPlanner.RankByBenchmark(two, Bench(true, 0, 50.0, 0.0), false);
+    Check("movable DPC load alone never triggers the unmovable penalty",
+        movable.SequenceEqual(new[] { 16, 18 }), string.Join(",", movable));
+
+    var t = Topo(Enumerable.Range(0, 16).Select(c => (new[] { c * 2, c * 2 + 1 }, (byte)0)),
+        new[] { (0x0000FFFFUL, 96u << 20), (0xFFFF0000UL, 32u << 20) });
+    var custom = new BenchResult { When = DateTime.Now, SamplesPerCore = 1000, EtwUsed = true };
+    foreach (int c in Enumerable.Range(0, 16).Select(i => i * 2))
+    {
+        custom.Cores.Add(new CoreScore
+        {
+            Cpu = c, SpeedMs = 20.0, WakeMedianUs = 10.0, WakeP99Us = 100.0, EtwStolenSpeedUs = 0,
+            UnmovableDpcUsPerSec = c == 20 ? 2000.0 : 0,
+        });
+    }
+    var plan = AffinityPlanner.Plan(t, Sets(t, _ => 0), custom, DesktopDevices());
+    Check("a sustained unmovable figure is labelled on its core",
+        plan.Candidates.Any(c => c.Cpu == 20 && c.Detail.Contains("unmovable 2000 us/s", StringComparison.Ordinal)),
+        string.Join(" | ", plan.Candidates.Select(c => c.Cpu + ": " + c.Detail)));
+    Check("a core without sustained unmovable load carries no label",
+        plan.Candidates.Where(c => c.Cpu != 20).All(c => !c.Detail.Contains("unmovable", StringComparison.Ordinal)),
+        string.Join(" | ", plan.Candidates.Select(c => c.Cpu + ": " + c.Detail)));
+    Check("the penalised core is ranked last",
+        plan.Candidates[^1].Cpu == 20, string.Join(",", plan.Candidates.Select(c => c.Cpu)));
+}
+
+Console.WriteLine("BenchResult continuity: v2 with and without ETW fields, future schema rejected");
+{
+    string dir = Path.Combine(Path.GetTempPath(), "dpc-etw-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string savedDir = Paths.DataDir;
+    Paths.DataDir = dir;
+    try
+    {
+        var journal = new Journal(Path.Combine(dir, "journal.json"));
+
+        string legacy = "{\"SchemaVersion\":2,\"When\":\"2026-01-01T00:00:00\",\"SamplesPerCore\":1000," +
+                        "\"Cores\":[{\"Cpu\":0,\"SpeedMs\":20.0,\"WakeMedianUs\":9.5,\"WakeP99Us\":40.0}]}";
+        journal.SetState("irq.bench", legacy);
+        journal.Save();
+        var loaded = BenchResult.Load(journal);
+        Check("a legacy v2 result still loads", loaded is not null);
+        if (loaded is not null)
+        {
+            Check("...with EtwUsed false by default", !loaded.EtwUsed);
+            Check("...and every ETW field null", loaded.Cores[0].EtwStolenSpeedUs is null &&
+                loaded.Cores[0].ContaminatedWakeSamples is null && loaded.Cores[0].UnmovableDpcUsPerSec is null);
+            Check("...and its summary claims no ETW cleaning",
+                !loaded.Summary.Contains("ETW-cleaned", StringComparison.Ordinal), loaded.Summary);
+        }
+
+        var current = new BenchResult
+        {
+            When = new DateTime(2026, 1, 2, 3, 4, 5), SamplesPerCore = 1000, IdleSeconds = 2,
+            HighResolutionTimer = true, EtwUsed = true, EtwNote = null,
+        };
+        current.Cores.Add(new CoreScore
+        {
+            Cpu = 0, SpeedMs = 20.0, WakeMedianUs = 9.5, WakeP99Us = 40.0, WakeP95Us = 30.0,
+            EtwStolenSpeedUs = 250.5, ContaminatedWakeSamples = 7, UnmovableDpcUsPerSec = 12.5,
+        });
+        current.Save(journal);
+        var round = BenchResult.Load(journal);
+        Check("a current v2 result with ETW fields round-trips", round is not null && round.EtwUsed);
+        if (round is not null)
+        {
+            Check("...and keeps the exact stolen time", round.Cores[0].EtwStolenSpeedUs == 250.5,
+                round.Cores[0].EtwStolenSpeedUs?.ToString() ?? "null");
+            Check("...and the contaminated count", round.Cores[0].ContaminatedWakeSamples == 7);
+            Check("...and the unmovable rate", round.Cores[0].UnmovableDpcUsPerSec == 12.5);
+            Check("...and the summary says ETW-cleaned",
+                round.Summary.Contains(", ETW-cleaned", StringComparison.Ordinal), round.Summary);
+        }
+
+        journal.SetState("irq.bench", "{\"SchemaVersion\":99,\"Cores\":[{\"Cpu\":0,\"WakeMedianUs\":9,\"WakeP99Us\":40}]}");
+        journal.Save();
+        Check("a future SchemaVersion 99 is still rejected", BenchResult.Load(journal) is null);
+    }
+    finally
+    {
+        Paths.DataDir = savedDir;
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
+
 Console.WriteLine($"{passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;
 /// <summary>

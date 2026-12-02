@@ -175,7 +175,7 @@ public static class AffinityPlanner
         double SpeedOf(PhysCore c)
         {
             if (bench?.For(c.First) is not { } b || b.SpeedMs <= 0) return double.MaxValue;
-            return b.SpeedMs * (1 - Math.Clamp((b.IsrPercent + b.DpcPercent) / 100.0, 0, 0.5));
+            return CoreBenchmark.AdjustSpeedMs(b.SpeedMs, b.EtwStolenSpeedUs, b.IsrPercent, b.DpcPercent);
         }
         bool speedVaries = false;
         if (bench is not null)
@@ -321,14 +321,23 @@ public static class AffinityPlanner
         }
         // The workload runs slower on a core that's busy with interrupts and DPCs right now (on a pinned PC:
         // the devices about to move). Take that stolen time back out, so the score is about the core itself.
-        double Speed(CoreScore b) => b.SpeedMs * (1 - Math.Clamp((b.IsrPercent + b.DpcPercent) / 100.0, 0, 0.5));
+        // An ETW run subtracts the exact kernel overlap; a legacy one keeps the counter-based estimate.
+        double Speed(CoreScore b) => CoreBenchmark.AdjustSpeedMs(b.SpeedMs, b.EtwStolenSpeedUs, b.IsrPercent, b.DpcPercent);
         double meanSpeed = rows.Average(r => Speed(r.B));
         int maxSched = rows.Max(r => r.Sched);
+        // Unmovable kernel time is the one kind a pin cannot take elsewhere, so a core that already
+        // carries it is a worse home for a device. Only UnmovableDpcUsPerSec is scored: total DPC load
+        // includes the movable devices this plan is about to move, and scoring it would feed the
+        // ranking back into itself.
+        bool scoreUnmovable = bench.EtwUsed && rows.Any(r => r.B.UnmovableDpcUsPerSec is > 0);
         double Score((int Cpu, int Sched, CoreScore B) r)
         {
             double s = 0.30 * Norm(r.B.WakeMedianUs, rows.Select(x => x.B.WakeMedianUs), 2.0)
                      + 0.30 * Norm(Speed(r.B), rows.Select(x => Speed(x.B)), meanSpeed * 0.02);
             if (useSched) s += 0.40 * Norm(maxSched - r.Sched, rows.Select(x => (double)(maxSched - x.Sched)), 2.0);
+            if (scoreUnmovable && r.B.UnmovableDpcUsPerSec is > 0)
+                s += 0.15 * Norm(r.B.UnmovableDpcUsPerSec.Value,
+                    rows.Select(x => x.B.UnmovableDpcUsPerSec ?? 0), 50.0);
             return s;
         }
         return rows.OrderBy(r => Math.Round(Score(r), 3)).ThenByDescending(r => r.Sched).ThenBy(r => r.Cpu).Select(r => r.Cpu).ToList();
@@ -339,7 +348,12 @@ public static class AffinityPlanner
         var parts = new List<string>();
         if (hybrid) parts.Add(c.Eff == maxEff ? "P-core" : "E-core");
         if (bench?.For(c.First) is { } b)
+        {
             parts.Add($"wake median {b.WakeMedianUs:0.0} µs, p95 {b.WakeP95Us:0.0} µs, speed {b.SpeedMs:0.0} ms, Windows rank {c.Sched}");
+            // Only worth a label when the load is sustained: a one-off burst is not a reason to avoid a core.
+            if (b.UnmovableDpcUsPerSec is > 10)
+                parts.Add($"unmovable {b.UnmovableDpcUsPerSec:0} us/s");
+        }
         else if (c.Sched > 0)
             parts.Add($"Windows rank {c.Sched}");
         return string.Join(", ", parts);
