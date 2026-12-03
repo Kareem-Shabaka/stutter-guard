@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace DpcTweaker.Core.Infra;
 
 /// <summary>
-/// Runs short Windows PowerShell 5.1 scripts for the parts of Windows that are
+/// Runs short Windows PowerShell scripts for the parts of Windows that are
 /// only reachable through WMI/CIM (chassis, device power, VBS, WHEA). The script's
 /// last output line must be one JSON value.
 /// <para>
@@ -25,14 +25,29 @@ public static class PowerShellBridge
     public static string PowerShellExe =>
         Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
 
+    private const string JsonFunction = """
+        function ConvertTo-SgJson($value, [switch]$Classic) {
+            if (-not $Classic -and $PSVersionTable.PSVersion.Major -ge 3) {
+                [Console]::WriteLine((ConvertTo-Json -InputObject $value -Compress -Depth 4))
+                return
+            }
+            # Windows 7 ships PowerShell 2 and the .NET Framework 3.5 serializer, not ConvertTo-Json.
+            Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+            $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+            # PowerShell 2's ordinary output can wrap long service lists mid-JSON.
+            [Console]::WriteLine($serializer.Serialize($value))
+        }
+
+        """;
+
     public static JsonElement RunJson(string script, int timeoutMs = 120_000)
     {
         string full =
             "$ProgressPreference = 'SilentlyContinue'\n" +
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n" +
-            script;
+            JsonFunction + "\n" + script;
 
-        // A .ps1 needs a BOM for Windows PowerShell 5.1 to read it as UTF-8; without one a non-ASCII
+        // A .ps1 needs a BOM for Windows PowerShell to read it as UTF-8; without one a non-ASCII
         // device name in the output round-trips as mojibake.
         string path = Path.Combine(Path.GetTempPath(), "stutterguard-" + Guid.NewGuid().ToString("N") + ".ps1");
         ProcessResult r;
@@ -49,6 +64,7 @@ public static class PowerShellBridge
         }
 
         if (r.TimedOut) throw new TimeoutException("PowerShell didn't finish in time.");
+        if (r.ExitCode != 0) throw new InvalidOperationException("PowerShell failed. " + r.Combined);
 
         string? json = r.StdOut
             .Split('\n')

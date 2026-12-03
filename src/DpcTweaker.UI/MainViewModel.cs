@@ -252,7 +252,7 @@ public sealed class MainViewModel : ObservableObject
         }
         if (Power.OptionsPanel is PowerOptionsViewModel pov)
         {
-            var target = new Core.Tweaks.PowerPlanTarget(e.Journal, () => e.Options);
+            var target = new Core.Tweaks.PowerPlanTarget(e.Journal, () => e.Options, e.Profile.Windows);
             pov.PlanDescription = "Target plan: " + target.Describe();
         }
         OnPropertyChanged(nameof(Pages));

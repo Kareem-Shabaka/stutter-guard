@@ -78,7 +78,7 @@ public static class RestorePoint
         {
             var r = PowerShellBridge.RunJson($$"""
                 try { Disable-ComputerRestore -Drive {{PowerShellBridge.Quote(drive + "\\")}} -ErrorAction Stop; '{"ok":true}' }
-                catch { [pscustomobject]@{ ok = $false; message = $_.Exception.Message } | ConvertTo-Json -Compress }
+                catch { ConvertTo-SgJson @{ ok = $false; message = $_.Exception.Message } }
                 """, 120_000);
             bool ok = r.Bool("ok") ?? false;
             if (ok) Log.Info("System Protection turned back off on " + drive);
@@ -108,7 +108,7 @@ public static class RestorePoint
             }
             if ($null -eq $old) { Remove-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -ErrorAction SilentlyContinue }
             else { Set-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -Type DWord -Value $old }
-            [pscustomobject]@{ ok = $ok; message = $msg } | ConvertTo-Json -Compress
+            ConvertTo-SgJson @{ ok = $ok; message = $msg }
             """;
         try
         {

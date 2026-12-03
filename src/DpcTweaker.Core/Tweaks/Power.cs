@@ -216,14 +216,25 @@ public sealed class PowerPlanTarget
 
     private readonly Journal _journal;
     private readonly Func<AppOptions> _options;
+    private readonly WindowsInfo _windows;
 
-    public PowerPlanTarget(Journal journal, Func<AppOptions> options)
+    public PowerPlanTarget(Journal journal, Func<AppOptions> options, WindowsInfo windows)
     {
         _journal = journal;
         _options = options;
+        _windows = windows;
     }
 
     public PlanTargetKind Kind => _options().PlanTarget;
+    private string PlanName => _windows.SupportsUltimatePlan ? TunedPlanName : "Stutter Guard - Performance";
+
+    internal static Guid? SelectTemplate(WindowsInfo windows, IReadOnlyCollection<Guid> schemes) =>
+        windows.SupportsUltimatePlan ? PowerApi.UltimateTemplate
+        : schemes.Contains(PowerApi.HighPerformance) ? PowerApi.HighPerformance
+        : schemes.Contains(PowerApi.Balanced) ? PowerApi.Balanced : null;
+
+    public Guid? Template() => Kind != PlanTargetKind.TunedUltimate ? null
+        : SelectTemplate(_windows, _windows.SupportsUltimatePlan ? Array.Empty<Guid>() : PowerApi.EnumerateSchemes());
 
     public Guid? Resolve()
     {
@@ -235,6 +246,7 @@ public sealed class PowerPlanTarget
                 return PowerApi.GetActive();
             default:
                 if (Guid.TryParse(_journal.GetState(StateKey), out var known) && PowerApi.Exists(known)) return known;
+                if (!_windows.SupportsUltimatePlan) return null;
                 foreach (var g in PowerApi.EnumerateSchemes())
                 {
                     string name = PowerApi.GetName(g);
@@ -248,7 +260,7 @@ public sealed class PowerPlanTarget
     {
         var g = Resolve();
         if (g is null)
-            return Kind == PlanTargetKind.TunedUltimate ? TunedPlanName + " (created on first apply)" : "(not found)";
+            return Template() is { } source ? PlanName + " (copy of " + PowerApi.GetName(source) + " on first apply)" : "(not found)";
         return PowerApi.GetName(g.Value) + " {" + g + "}";
     }
 
@@ -261,11 +273,11 @@ public sealed class PowerPlanTarget
     {
         var existing = Resolve();
         if (existing is not null) return existing.Value;
-        if (Kind != PlanTargetKind.TunedUltimate) throw new InvalidOperationException("The target power plan doesn't exist.");
-
-        var g = PowerApi.Duplicate(PowerApi.UltimateTemplate);
-        try { PowerApi.SetName(g, TunedPlanName); } catch (Exception ex) { Log.Warn("Rename failed: " + ex.Message); }
-        ctx.Journal.RecordOriginal(tweakId, "plan-created", g.ToString(), false, null, null);
+        var source = Template() ?? throw new InvalidOperationException("No compatible power plan or template was found.");
+        var g = PowerApi.Duplicate(source);
+        try { ctx.Journal.RecordOriginal(tweakId, "plan-created", g.ToString(), false, null, null); }
+        catch { PowerApi.Delete(g); throw; }
+        try { PowerApi.SetName(g, PlanName); } catch (Exception ex) { Log.Warn("Rename failed: " + ex.Message); }
         _journal.SetState(StateKey, g.ToString());
         _journal.Save();
         Log.Info("Created power plan " + g + " (owned by " + tweakId + ")");
@@ -293,36 +305,45 @@ public sealed class PowerSettingTweak : TweakBase
         uint want = _def.Target(o);
         string planned = _def.Format(want) + (o.ApplyOnBattery ? " (plugged in and battery)" : " (plugged in)");
         var plan = _target.Resolve();
-        if (plan is null) return new Probe(false, "(plan not created yet)", planned);
+        if (plan is null)
+        {
+            var source = _target.Template();
+            if (source is null) return new Probe(false, "(no plan)", planned, "No compatible power plan or template was found.");
+            // Ultimate can be a hidden template that Windows only exposes after duplication.
+            if (source != PowerApi.UltimateTemplate && !CanRead(source.Value, o.ApplyOnBattery))
+                return new Probe(false, "(not on this plan)", planned, "The source plan doesn't expose this setting.");
+            return new Probe(false, "(plan not created yet)", planned);
+        }
 
         uint? ac = PowerApi.ReadAc(plan.Value, _def.Sub, _def.Setting);
         if (ac is null) return new Probe(false, "(not on this PC)", planned, "This power setting doesn't exist on this PC.");
         if (!o.ApplyOnBattery) return new Probe(ac == want, _def.Format(ac.Value), planned);
 
         uint? dc = PowerApi.ReadDc(plan.Value, _def.Sub, _def.Setting);
+        if (dc is null) return new Probe(false, _def.Format(ac.Value), planned, "The plan doesn't expose the battery setting.");
         return new Probe(ac == want && dc == want,
-            $"{_def.Format(ac.Value)} plugged in, {(dc is null ? "?" : _def.Format(dc.Value))} on battery", planned);
+            $"{_def.Format(ac.Value)} plugged in, {_def.Format(dc.Value)} on battery", planned);
     }
+
+    private bool CanRead(Guid plan, bool battery) => PowerApi.ReadAc(plan, _def.Sub, _def.Setting) is not null
+        && (!battery || PowerApi.ReadDc(plan, _def.Sub, _def.Setting) is not null);
 
     public override void Apply(TweakContext ctx)
     {
         var o = _options();
         uint want = _def.Target(o);
+        if (Read().NotApplicableReason is { } reason) throw new InvalidOperationException(reason);
         Guid plan = _target.Ensure(ctx, PowerModule.PlanActiveId);
-        ctx.Backup.ExportPlanOnce(plan);
-
         uint? ac = PowerApi.ReadAc(plan, _def.Sub, _def.Setting);
-        if (ac is not null)
-            ctx.Journal.RecordOriginal(Info.Id, "power", JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, false), true, null, ac.Value.ToString(CultureInfo.InvariantCulture));
+        uint? dc = o.ApplyOnBattery ? PowerApi.ReadDc(plan, _def.Sub, _def.Setting) : null;
+        if (ac is null || (o.ApplyOnBattery && dc is null))
+            throw new InvalidOperationException("The target plan doesn't expose this setting; no value was written.");
+        ctx.Backup.ExportPlanOnce(plan);
+        ctx.Journal.RecordOriginal(Info.Id, "power", JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, false), true, null, ac.Value.ToString(CultureInfo.InvariantCulture));
+        if (dc is not null)
+            ctx.Journal.RecordOriginal(Info.Id, "power", JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, true), true, null, dc.Value.ToString(CultureInfo.InvariantCulture));
         PowerApi.WriteAc(plan, _def.Sub, _def.Setting, want);
-
-        if (o.ApplyOnBattery)
-        {
-            uint? dc = PowerApi.ReadDc(plan, _def.Sub, _def.Setting);
-            if (dc is not null)
-                ctx.Journal.RecordOriginal(Info.Id, "power", JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, true), true, null, dc.Value.ToString(CultureInfo.InvariantCulture));
-            PowerApi.WriteDc(plan, _def.Sub, _def.Setting, want);
-        }
+        if (dc is not null) PowerApi.WriteDc(plan, _def.Sub, _def.Setting, want);
 
         if (PowerApi.GetActive() == plan) PowerApi.SetActive(plan);
 
@@ -368,16 +389,17 @@ public sealed class PlanActiveTweak : TweakBase
         var active = PowerApi.GetActive();
         string current = active is null ? "?" : PowerApi.GetName(active.Value);
         var plan = _target.Resolve();
+        if (active is null || (plan is null && _target.Template() is null))
+            return new Probe(false, current, "(no plan)", "No compatible power plan or active plan could be read.");
         if (plan is null) return new Probe(false, current, _target.Describe());
         return new Probe(active == plan, current, PowerApi.GetName(plan.Value));
     }
 
     public override void Apply(TweakContext ctx)
     {
+        var active = PowerApi.GetActive() ?? throw new InvalidOperationException("The active power plan could not be read.");
         Guid plan = _target.Ensure(ctx, PowerModule.PlanActiveId);
-        var active = PowerApi.GetActive();
-        if (active is not null)
-            ctx.Journal.RecordOriginal(Info.Id, "power-active", "active", true, null, active.Value.ToString());
+        ctx.Journal.RecordOriginal(Info.Id, "power-active", "active", true, null, active.ToString());
         PowerApi.SetActive(plan);
         Log.Info("Active power plan -> " + plan);
     }
@@ -422,7 +444,7 @@ public static class PowerModule
 
     public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal, Func<AppOptions> options)
     {
-        var target = new PowerPlanTarget(journal, options);
+        var target = new PowerPlanTarget(journal, options, profile.Windows);
         var plannedPower = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
 
@@ -436,7 +458,9 @@ public static class PowerModule
             Module = "Power",
             Group = "Plan",
             Title = "Use the tuned plan",
-            What = "Makes the chosen plan the active one. On the Ultimate path the app makes its own copy of Ultimate Performance (or tunes an existing Ultimate plan).",
+            What = profile.Windows.SupportsUltimatePlan
+                ? "Makes the chosen plan active. The tuned path uses Ultimate Performance."
+                : "Makes the chosen plan active. The tuned path copies High Performance (or Balanced if High Performance is absent).",
             Why = "Every setting below lives in that plan. Which plan is chosen decides how a game gets onto the right cores.",
             Cost = "On the Ultimate path it commits you to the manual-affinity architecture: Windows stops parking cores, so it also stops moving a game between CCDs or between P-cores and E-cores, and placement becomes yours (Process Lasso, or the Interrupts screen). The Balanced path is the other trade: parking stays, so Windows and the vendor driver keep placing the game, but none of the CPU settings below can be applied.",
             Evidence = Evidence.Measured,
@@ -460,6 +484,9 @@ public static class PowerModule
             // mutates a plan the app does not own and does not intend to tune on that path.
             if (d.Sub == PowerSettings.Proc && o.PlanTarget == PlanTargetKind.Balanced) continue;
             if (d.DesktopOnly && profile.IsLaptop) continue;
+            if (profile.Windows.IsLegacy && (d.ClassOne || d.AmdOverlay || d.Key is "cpu.epp" or "cpu.epp-latency" or "cpu.interrupt-steering" or "cpu.check-interval"
+                    || d.Key.StartsWith("disk.nvme-", StringComparison.Ordinal))) continue;
+            if (!profile.Windows.SupportsUsb3LinkPower && d.Key == "usb.link-power") continue;
             // A class-1 row on a CPU with no class 1 would be a switch the platform has no use for.
             if (d.ClassOne && !hasEfficiencyClasses) continue;
             // The vendor overlay is only offered where the plan really carries it. The vendor test comes
@@ -498,7 +525,8 @@ public static class PowerModule
             Risk = Risk.Low,
             NeedsReboot = true,
         }, journal, @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled",
-            Microsoft.Win32.RegistryValueKind.DWord, 0);
+            Microsoft.Win32.RegistryValueKind.DWord, 0,
+            () => profile.Windows.SupportsFastStartup ? null : "Fast Startup was introduced in Windows 8.");
 
         plannedPower.Add("power.fast-startup");
 

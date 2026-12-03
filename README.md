@@ -1,10 +1,7 @@
-# Stutter Guard
+# Stutter Guard Legacy
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
-[![.NET 10.0](https://img.shields.io/badge/.NET-10.0%20(LTS)-purple.svg)](https://dotnet.microsoft.com/)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078d4.svg)](https://microsoft.com/windows)
-[![Version](https://img.shields.io/badge/Version-1.4.3-brightgreen.svg)](https://github.com/Kareem-Shabaka/stutter-guard/releases)
-[![Tests](https://img.shields.io/badge/self--tests-1%2C599%20passing-success.svg)](tests/DpcTweaker.SelfTest)
+[![.NET 6.0](https://img.shields.io/badge/.NET-6.0-purple.svg)](https://dotnet.microsoft.com/)
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Kareem-Shabaka)
 [![Patreon](https://img.shields.io/badge/Patreon-Support-FF424D?logo=patreon&logoColor=white)](https://patreon.com/StutterGuard)
 [![YouTube](https://img.shields.io/badge/YouTube-48s%20Overview-FF0000?logo=youtube&logoColor=white)](https://youtu.be/hSQf3agqU3s)
@@ -21,12 +18,14 @@ network) to a dedicated first-thread core - keeping CPU 0/1 clear on every syste
 V-Cache CCD or P-cores free of devices on split-topology CPUs. Every change is journalled before it
 runs, so you can revert all of it, even from Safe Mode.**
 
-[![Download Stutter Guard 1.4.3](https://img.shields.io/badge/Download-Stutter%20Guard%201.4.3-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Kareem-Shabaka/stutter-guard/releases/latest)
+[![Download Stutter Guard Legacy](https://img.shields.io/badge/Download-Stutter%20Guard%20Legacy-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FeraVolt/stutter-guard/releases/latest)
 [![Sponsor Stutter Guard](https://img.shields.io/badge/Sponsor%20on%20GitHub-%E2%9D%A4-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Kareem-Shabaka)
 [![Support on Patreon](https://img.shields.io/badge/Support%20on-Patreon-FF424D?style=for-the-badge&logo=patreon&logoColor=white)](https://patreon.com/StutterGuard)
 [![Watch 48s Overview](https://img.shields.io/badge/Watch-48s%20Overview-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/hSQf3agqU3s)
 
-One self-contained `.exe`, about 65 MB, Windows 10 or 11 x64. No installer, no .NET runtime, no account.
+This fork's `windows-legacy` branch adds support for older x64 Windows while retaining the Windows 10/11 paths. Windows 8.0 is experimental.
+It preserves the WPF layout with classic system controls and ships as one self-contained `StutterGuard.exe`.
+No installer, account or separate .NET 6 installation is required. Screenshots below are from the upstream Fluent UI.
 
 ![Stutter Guard Interrupts tab showing per-core topology plan for GPU, USB, audio, and NIC RSS](docs/images/app-interrupts.png)
 
@@ -157,20 +156,31 @@ nothing here raises a clock, lowers a power limit or removes a core from the sch
 
 ## Install in three steps
 
-**1. Download and verify.** Get `StutterGuard.exe` and `StutterGuard.exe.sha256` from the
-[releases page](https://github.com/Kareem-Shabaka/stutter-guard/releases/latest), then check the hash:
+**1. Build and verify.** Run `build.cmd` with the .NET 6.0.428 SDK on `PATH`, or get the legacy
+build and its checksum from the [fork's releases](https://github.com/FeraVolt/stutter-guard/releases) if published:
 
 ```powershell
-Get-FileHash .\StutterGuard.exe -Algorithm SHA256
+certutil -hashfile .\StutterGuard.exe SHA256
 ```
 
 **2. Run it.** Windows asks for administrator rights, because interrupt and power settings are machine
-scope. Single self-contained file, about 65 MB - there is no .NET runtime to install.
+scope. The EXE contains its own .NET runtime and unpacks native libraries at launch.
 
 **3. Press a button that says what it does.** It scans first and changes nothing until you do. Every
 action states what it is about to change, and states both counts before a tier switch.
 
-Windows 10 or 11, x64.
+Use a fully patched x64 system and the compatible Visual C++ 2015–2019 x64 Redistributable.
+See [Microsoft's .NET installation guide](https://learn.microsoft.com/dotnet/core/install/windows) for Windows 7 SP1 prerequisites.
+The PowerShell 2 fallback requires the .NET Framework 3.5 Windows feature (called 3.5.1 in Windows 7).
+The optional logon timer task needs 64-bit .NET Framework 4.x; it is unavailable when the framework is missing. The main EXE does not require it.
+.NET 6 is end-of-life. This build does not support 32-bit Windows.
+
+| Windows (x64) | Runtime verification |
+| :--- | :--- |
+| 8.1 | The standalone EXE launched and completed a read-only scan on Windows Embedded 8.1 Industry Enterprise (build 9600). No live tweaks were applied. |
+| 7 SP1 | Version-specific rules tested with simulated profiles; standalone EXE not tested on this OS. |
+| 8.0 | Version-specific rules tested with simulated profiles; standalone EXE not tested, and Windows 8.0 was not on Microsoft's .NET 6 support list. |
+| 10 / 11 | Version-specific rules tested with simulated profiles; this legacy build was not separately run on these OS versions. |
 
 ---
 
@@ -270,8 +280,11 @@ you the exact payload - destination, full text, every attachment and its size - 
 No destination is built into the program: an address is configured once on your machine, and with none set
 the buttons say so and the report is saved to a file instead.
 
-**Windows 10?**
-Yes, 10 and 11, x64.
+**Windows 10 or 11?**
+Use the [upstream build](https://github.com/Kareem-Shabaka/stutter-guard/releases) for modern Windows.
+On Windows 7–8.1, the tuned plan copies High Performance (or Balanced if High Performance is unavailable). The app checks settings against that plan before writing, and driver property changes take effect after a Windows restart. Fast Startup and the full RSS range are not offered on Windows 7; Windows 8/8.1 only offer RSS placement for a driver exposing the required controls. Legacy MSI changes are opt-in and require a driver-provided MSI value. The modern service-default catalog is not used to reset legacy service defaults.
+
+See [`patches/README.md`](patches/README.md) for the fork's patch series and how to replay it over upstream `main`.
 
 ---
 

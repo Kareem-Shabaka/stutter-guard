@@ -62,7 +62,7 @@ hold), registry round-tripping for every value kind including `REG_MULTI_SZ` ele
 newlines, the preset ladder and its two absolute rules, and hostile-input handling.
 
 It references `DpcTweaker.Core` and `DpcTweaker.UI`. The second is there because the view models are plain
-`net10.0` with no WPF types in them, which makes the rules that live there - one preset tier per tab, a
+`net6.0` with no WPF types in them, which makes the rules that live there - one preset tier per tab, a
 suppressed plan advertising no plan lines, a leftover row surviving a path switch - assertable in a console
 process. That is still not the window: **XAML, binding resolution and the shell are outside it**, so a green
 run is evidence about the engine and the view models, and never about a window anyone has looked at.

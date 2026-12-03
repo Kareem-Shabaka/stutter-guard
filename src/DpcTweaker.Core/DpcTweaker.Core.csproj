@@ -2,16 +2,15 @@
 
   <!--
     DPC Latency Tweaker - core engine (detection, tweaks, journal, backups).
-    Plain net10.0 on purpose: it only uses APIs from the shared framework
-    (Registry, P/Invoke, COM via dynamic), so it builds anywhere without NuGet.
+    Plain net6.0 on purpose: it only uses runtime APIs from the shared framework
+    (Registry, P/Invoke, COM via dynamic), so it builds without WPF.
     It only *runs* on Windows.
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net6.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <LangVersion>latest</LangVersion>
     <RootNamespace>DpcTweaker.Core</RootNamespace>
     <AssemblyName>DpcTweaker.Core</AssemblyName>
     <Authors>Kareem Shabaka</Authors>
@@ -29,6 +28,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\RequiredMembers.cs" Link="RequiredMembers.cs" />
     <EmbeddedResource Include="Assets\DpcTimerRes.exe" LogicalName="DpcTimerRes.exe" />
     <EmbeddedResource Include="Catalog\services.json" LogicalName="services.json" />
     <EmbeddedResource Include="Catalog\tasks.json" LogicalName="tasks.json" />

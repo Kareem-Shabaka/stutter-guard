@@ -43,10 +43,7 @@ public static class Detector
         var (form, evidence) = DecideFormFactor(chassis, pcSystemType, battery, role);
 
         progress?.Invoke("Finding GPUs and their drivers...");
-        var presentDisplays = haveWmi
-            ? wmi.Arr("display").Select(x => x.GetString() ?? "").Where(s => s.Length > 0).Select(s => s.ToUpperInvariant()).ToHashSet()
-            : null;
-        var gpus = FindGpus(presentDisplays);
+        var gpus = FindGpus();
 
         foreach (var g in gpus.Where(g => g.Vendor == GpuVendor.Amd && g.DriverFile is not null))
         {
@@ -139,29 +136,30 @@ public static class Detector
     }
 
     private const string WmiScript = """
-        $o = [ordered]@{}
-        $enc = Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue | Select-Object -First 1
+        $o = @{}
+        $enc = Get-WmiObject Win32_SystemEnclosure -ErrorAction SilentlyContinue | Select-Object -First 1
         $o.chassis = @($enc.ChassisTypes | ForEach-Object { [int]$_ })
-        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+        $cs = Get-WmiObject Win32_ComputerSystem -ErrorAction SilentlyContinue
         $o.pcSystemType = [int]$cs.PCSystemType
         $o.manufacturer = [string]$cs.Manufacturer
         $o.model = [string]$cs.Model
         $o.hypervisor = [bool]$cs.HypervisorPresent
-        $dg = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue
+        $dg = Get-WmiObject -Namespace root\Microsoft\Windows\DeviceGuard -Class Win32_DeviceGuard -ErrorAction SilentlyContinue
         if ($dg) {
             $o.vbs = [int]$dg.VirtualizationBasedSecurityStatus
             $o.secRunning = @($dg.SecurityServicesRunning | ForEach-Object { [int]$_ })
         }
-        $o.display = @(Get-PnpDevice -PresentOnly -Class Display -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.InstanceId })
         try {
             $o.whea = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = (Get-Date).AddDays(-14) } -ErrorAction Stop).Count
         } catch { $o.whea = 0 }
         $o.lasso = (Test-Path "$env:ProgramFiles\Process Lasso") -or [bool](Get-Process -Name processgovernor -ErrorAction SilentlyContinue)
         $o.vcache = [bool](Get-Service -Name amd3dvcacheSvc -ErrorAction SilentlyContinue)
-        $o.gamebar = [bool](Get-AppxPackage -Name Microsoft.XboxGamingOverlay -ErrorAction SilentlyContinue)
-        try { $o.hdd = @(Get-CimInstance -Namespace root\Microsoft\Windows\Storage -ClassName MSFT_PhysicalDisk -ErrorAction Stop | Where-Object { $_.MediaType -eq 3 -or $_.MediaType -eq 0 }).Count } catch { }
+        if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
+            $o.gamebar = [bool](Get-AppxPackage -Name Microsoft.XboxGamingOverlay -ErrorAction SilentlyContinue)
+        }
+        try { $o.hdd = @(Get-WmiObject -Namespace root\Microsoft\Windows\Storage -Class MSFT_PhysicalDisk -ErrorAction Stop | Where-Object { $_.MediaType -eq 3 -or $_.MediaType -eq 0 }).Count } catch { }
         $o.timerTools = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'SetTimerResolution|TimerResolution|ISLC|TimerTool' } | ForEach-Object { [string]$_.ProcessName } | Select-Object -Unique)
-        $o | ConvertTo-Json -Compress -Depth 4
+        ConvertTo-SgJson $o
         """;
 
     internal static (FormFactor, string) DecideFormFactor(List<int> chassis, int pcSystemType, bool? battery, int role)
@@ -173,10 +171,11 @@ public static class Detector
         return (FormFactor.Desktop, "Desktop (no clear chassis type): " + ev);
     }
 
-    private static WindowsInfo ReadWindows()
+    internal static WindowsInfo ReadWindows()
     {
         const string k = @"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-        int.TryParse(RegistryOps.ReadString(k, "CurrentBuildNumber"), out int build);
+        if (!int.TryParse(RegistryOps.ReadString(k, "CurrentBuildNumber"), out int build) || build <= 0)
+            build = Environment.OSVersion.Version.Build;
         int ubr = (int)(RegistryOps.ReadDword(k, "UBR") ?? 0);
         return new WindowsInfo(
             RegistryOps.ReadString(k, "ProductName") ?? "Windows",
@@ -187,7 +186,7 @@ public static class Detector
     }
 
     /// <summary>Display-class driver keys, matched to their PCI device instance, service and driver file.</summary>
-    public static List<GpuInfo> FindGpus(HashSet<string>? presentInstanceIds)
+    public static List<GpuInfo> FindGpus()
     {
         // Driver reference "{class}\0000" -> (instance id, service)
         var byDriverRef = new Dictionary<string, (string Instance, string? Service)>(StringComparer.OrdinalIgnoreCase);
@@ -212,7 +211,7 @@ public static class Detector
 
             byDriverRef.TryGetValue(DisplayClassGuid + "\\" + sub, out var dev);
             if (dev.Instance is null) continue; // no PCI device (virtual/basic display or a leftover key)
-            if (presentInstanceIds is not null && !presentInstanceIds.Contains(dev.Instance.ToUpperInvariant())) continue;
+            if (CfgMgr.Locate(dev.Instance) is null) continue;
 
             string id = (RegistryOps.ReadString(key, "MatchingDeviceId") ?? dev.Instance).ToUpperInvariant();
             GpuVendor vendor = id.Contains("VEN_1002") ? GpuVendor.Amd

@@ -52,12 +52,16 @@ public sealed class DevicePowerTaskTweak : TweakBase
     public const string TaskName = "Device power saving off";
     public static string TaskPath => TaskSched.FullPath(TaskName);
 
-    public DevicePowerTaskTweak(Journal journal) : base(new TweakInfo
+    private readonly WindowsInfo _windows;
+
+    public DevicePowerTaskTweak(Journal journal, WindowsInfo windows) : base(new TweakInfo
     {
         Id = "boot.device-power",
         Module = "Boot tasks",
         Title = "Device power saving off, at every boot",
-        What = "Unticks \"Allow the computer to turn off this device to save power\" on every device (WMI MSPower_DeviceEnable) and sets PnPCapabilities = 24 on physical network adapters. A SYSTEM task re-applies it 30 s after every boot, because Windows re-ticks the box whenever a device is re-plugged or its driver reinstalls.",
+        What = "Unticks \"Allow the computer to turn off this device to save power\" for devices exposing the WMI switch. " +
+            (windows.IsLegacy ? "Legacy network driver registry values are left untouched. " : "Also sets PnPCapabilities = 24 on physical network adapters. ") +
+            "A SYSTEM task re-applies it 30 s after every boot.",
         Why = "An idle device is usually put into a low-power state - D3hot for a PCI function, USB selective suspend for a port - and coming back to D0 is on the interrupt path: the device cannot signal or service work until Windows has powered it again. Turning those transitions off removes that step from the first interrupt after an idle period. Microsoft documents the device power states and the wake requirement; what the wake costs on a given PC is what the project's cold-wake probe measures, so this row claims the mechanism rather than a number.",
         Cost = "A little idle power.",
         CanBreak = "Nothing known. \"Allow this device to wake the computer\" is left as it is.",
@@ -65,15 +69,19 @@ public sealed class DevicePowerTaskTweak : TweakBase
         CostClass = TweakCost.Small,
         Risk = Risk.Low,
     }, journal)
-    { }
+    { _windows = windows; }
 
     /// <summary>The user's own task for the same job, e.g. \NoDevicePowerSave running a script.</summary>
     internal static readonly Regex Equivalent = new(@"MSPower_DeviceEnable|device.?power|power.?sav|PnPCapabilities", RegexOptions.IgnoreCase);
 
     protected override Probe Read()
     {
-        var task = TaskSched.Query(TaskPath);
         var devices = DevicePower.Query();
+        string? unavailable = DevicePower.NotApplicable(_windows, devices?.Total);
+        if (unavailable is not null) return new Probe(false, "unavailable", "task at boot", unavailable);
+        TaskSched.ListAll();
+        if (TaskSched.LastListError is { } error) return new Probe(false, "unavailable", "task at boot", error);
+        var task = TaskSched.Query(TaskPath);
         string taskText = task.Exists ? $"task {task.State}{(task.LastRun is null ? "" : ", last run " + task.LastRun.Value.ToString("g", CultureInfo.CurrentCulture))}" : "no task";
         string devText = devices is null ? "device count unknown" : $"{devices.Value.Allowed} of {devices.Value.Total} devices still allowed to power down";
         bool devicesOff = devices is null || devices.Value.Allowed == 0;
@@ -89,6 +97,7 @@ public sealed class DevicePowerTaskTweak : TweakBase
 
     public override void Apply(TweakContext ctx)
     {
+        DevicePower.CheckAvailable();
         Installer.EnsureAppExe(ctx, Info.Id);
         ctx.Backup.CopyFile(DevicePower.BackupCsv, "device-power-backup-before.csv");
         ctx.Journal.RecordOriginal(Info.Id, "devicepower", "devices", true, null, null);
@@ -115,8 +124,13 @@ public sealed class TimerTaskTweak : TweakBase
     public const string TaskName = "Timer resolution";
     public static string TaskPath => TaskSched.FullPath(TaskName);
     private readonly Func<AppOptions> _options;
+    private readonly Func<bool> _hasFramework;
+    private const string FrameworkRequired = "DpcTimerRes needs .NET Framework 4.x (64-bit). The main app's bundled .NET 6 does not provide it.";
 
-    public TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn) : base(new TweakInfo
+    public TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn)
+        : this(journal, options, defaultOn, HasFramework) { }
+
+    internal TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn, Func<bool> hasFramework) : base(new TweakInfo
     {
         Id = "boot.timer",
         Module = "Boot tasks",
@@ -124,7 +138,7 @@ public sealed class TimerTaskTweak : TweakBase
         What = "Installs DpcTimerRes.exe (the app's own 6.6 KB tool) and a logon task that starts it hidden, with no time limit and restart on failure. It asks Windows for the chosen resolution and tells Windows 11 not to drop that request just because it has no window.",
         Why = "Mixed evidence. The desktop runs it; the keep-or-drop test (MK1 1% lows with it on vs off) is still open. LatencyMon showed the CCD1 spikes weren't caused by it.",
         Cost = "Doubles timer interrupts on every core. On laptops it also stops the CPU resting on battery.",
-        CanBreak = "Nothing known. Needs \"Global timer requests\" on to apply system-wide.",
+        CanBreak = FrameworkRequired + " Needs \"Global timer requests\" on Windows 11 for system-wide effect. That switch is not needed on Windows 7–8.1.",
         Evidence = Evidence.Anecdotal,
         CostClass = TweakCost.Small,
         Risk = Risk.Low,
@@ -132,6 +146,15 @@ public sealed class TimerTaskTweak : TweakBase
     }, journal)
     {
         _options = options;
+        _hasFramework = hasFramework;
+    }
+
+    private static bool HasFramework()
+    {
+        // Microsoft Learn: determine which .NET Framework versions are installed (NDP v4, 64-bit view).
+        const string key = @"HKLM\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\";
+        return RegistryOps.ReadDword(key + "Full", "Release") is >= 378389 ||
+            RegistryOps.ReadDword(key + "Full", "Install") == 1 || RegistryOps.ReadDword(key + "Client", "Install") == 1;
     }
 
     private string Args => _options().TimerResolution.ToString(CultureInfo.InvariantCulture);
@@ -166,9 +189,13 @@ public sealed class TimerTaskTweak : TweakBase
 
     protected override Probe Read()
     {
+        if (!_hasFramework()) return new Probe(false, "unavailable", Args, FrameworkRequired);
+        var res = Kernel.TimerResolution();
+        if (res is null) return new Probe(false, "?", Args, "Windows did not report timer capabilities.");
+        TaskSched.ListAll();
+        if (TaskSched.LastListError is { } error) return new Probe(false, "unavailable", Args, error);
         var task = TaskSched.Query(TaskPath);
         bool running = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Paths.TimerExeName)).Length > 0;
-        var res = Kernel.TimerResolution();
         string live = res is null ? "?" : (res.Value.Current / 10000.0).ToString("0.000", CultureInfo.InvariantCulture) + " ms";
         bool argsMatch = ArgumentsMatch(task.Xml, Args);
         bool ok = task.Exists && task.Enabled && argsMatch && File.Exists(Paths.InstalledTimerExe);
@@ -190,6 +217,7 @@ public sealed class TimerTaskTweak : TweakBase
 
     public override void Apply(TweakContext ctx)
     {
+        if (!_hasFramework()) throw new InvalidOperationException(FrameworkRequired);
         StopTool();
         Installer.EnsureTimerExe(ctx, Info.Id);
         bool existed = TaskSched.Query(TaskPath).Exists;
@@ -221,7 +249,7 @@ public static class BootTasksModule
 {
     public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal, Func<AppOptions> options)
     {
-        yield return new DevicePowerTaskTweak(journal);
+        yield return new DevicePowerTaskTweak(journal, profile.Windows);
 
         yield return new RegistryValueTweak(new TweakInfo
         {
@@ -239,7 +267,7 @@ public static class BootTasksModule
             DefaultSelected = !profile.IsLaptop,
         }, journal, @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel", "GlobalTimerResolutionRequests",
             RegistryValueKind.DWord, 1,
-            () => profile.Windows.SupportsGlobalTimer ? null : "Only Windows 11 and Server 2022+ have this switch; Windows 10 can't make timer requests global.");
+            () => profile.Windows.SupportsGlobalTimer ? null : "This switch only exists on Windows 11 and Server 2022+; it isn't needed on Windows 7–8.1.");
 
         yield return new TimerTaskTweak(journal, options, defaultOn: !profile.IsLaptop);
     }

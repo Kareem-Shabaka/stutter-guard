@@ -1139,7 +1139,7 @@ Console.WriteLine("Telemetry preview: the user sees exactly what is sent");
     Check("preview shows the destination", pv.Contains("discord.com/api/webhooks"));
     Check("preview shows the message text", pv.Contains("a message"));
     Check("preview lists the report attachment with its size", pv.Contains("scan-report.txt") && pv.Contains("bytes"));
-    Check("preview lists the log attachment", pv.Contains("stutterguard.log") && pv.Contains("2,048 bytes"));
+    Check("preview lists the log attachment", pv.Contains("stutterguard.log") && pv.Contains($"{2048:N0} bytes"));
     Check("preview shows the report verbatim", pv.Contains("SCAN REPORT BODY"));
     Check("preview states what is NOT sent", pv.Contains("NOT SENT") && pv.Contains("IP address"));
     Check("preview never leaks a webhook token", !pv.Contains("/123/") || pv.Contains("…"));
@@ -4659,7 +4659,7 @@ Console.WriteLine("Triage: names the costs that interrupt pinning cannot remove"
     Check("DPC on a reserved core is detected", hotFinding is not null, string.Join(" | ", hot.Select(x => x.Title)));
     Check("the reserved-core finding is High", hotFinding?.Severity == TriageSeverity.High);
     Check("the reserved-core finding says affinity CAN help", hotFinding is { AffinityCanFix: true });
-    Check("it names the offending CPU and its share", hotFinding is not null && hotFinding.Title.Contains("CPU 2") && hotFinding.Title.Contains("4.10"), hotFinding?.Title ?? "");
+    Check("it names the offending CPU and its share", hotFinding is not null && hotFinding.Title.Contains("CPU 2") && hotFinding.Title.Contains($"{4.10:0.00}"), hotFinding?.Title ?? "");
     Check("only the hot core is listed", hotFinding is not null && !hotFinding.Title.Contains("CPU 0"), hotFinding?.Title ?? "");
 
     // ---- below the threshold: silence ----
@@ -5078,6 +5078,12 @@ Console.WriteLine("Healing runs the same follow-up an apply does");
         var d = new FakeFinisherTweak(j, "t.fin.d", "nic-1");
         engine.Apply(new[] { d });
         Check("apply and heal run the same follow-up", d.FinishCount == 1, d.FinishCount.ToString());
+
+        var blocked = new FakeDriftTweak(j, "t.blocked", "unused") { BlockedReason = "Unsupported on this OS" };
+        Check("apply rejects an incompatible tweak", engine.Apply(new[] { blocked }).Single().Error == blocked.BlockedReason);
+        Check("heal also rejects an incompatible tweak", engine.Heal(new[] { blocked }).Single().Error == blocked.BlockedReason);
+        Check("neither path writes or marks the blocked tweak", blocked.ApplyCount == 0 &&
+            !j.IsApplied(blocked.Info.Id) && j.OriginalsFor(blocked.Info.Id).Count == 0);
     }
     finally
     {
@@ -5495,6 +5501,12 @@ Console.WriteLine("PowerShell bridge: a script on disk, not base64 on a command 
     catch (Exception ex) { uniDetail = ex.Message; }
     Check("a non-ASCII value round-trips (the .ps1 is written with a BOM)", okUnicode, uniDetail);
 
+    var legacyJson = PowerShellBridge.RunJson("ConvertTo-SgJson @{ rows = @(@{ n = 'Caf\u00e9'; enabled = $true }); absent = $null; long = ('a\\b' * 4096) } -Classic");
+    var legacyRow = legacyJson.Arr("rows").Single();
+    Check("PowerShell 2 serializer preserves arrays, Unicode, booleans, nulls and long lines",
+        legacyRow.Str("n") == "Caf\u00e9" && legacyRow.Bool("enabled") == true && legacyJson.Str("absent") is null
+        && legacyJson.Str("long")?.Length == 3 * 4096);
+
     // No temp scripts may be left behind, on success or on failure.
     var leftover = Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1");
     Check("no temporary script is left in the temp folder", leftover.Length == 0, string.Join(", ", leftover));
@@ -5502,6 +5514,57 @@ Console.WriteLine("PowerShell bridge: a script on disk, not base64 on a command 
     try { PowerShellBridge.RunJson("throw 'deliberate'"); } catch { }
     Check("a failing script leaves no temporary file either",
         Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1").Length == 0);
+}
+Console.WriteLine("Windows compatibility policy: legacy builds and modern controls");
+{
+    foreach (var (build, legacy, win8, ultimate, global) in new[]
+    {
+        (7601, true, false, false, false), (9200, true, true, false, false), (9600, true, true, false, false),
+        (10240, false, true, false, false), (17134, false, true, true, false), (19045, false, true, true, false),
+        (20348, false, true, true, true), (26100, false, true, true, true),
+    })
+    {
+        var windows = new WindowsInfo("fixture", "", build, 0, "");
+        Check($"build {build}: capabilities depend on the build, not the product name",
+            windows.IsLegacy == legacy && windows.SupportsFastStartup == win8 && windows.SupportsUsb3LinkPower == win8 &&
+            windows.SupportsRssRange == win8 && windows.SupportsUltimatePlan == ultimate && windows.SupportsGlobalTimer == global);
+        Check($"build {build}: choose a usable plan source", PowerPlanTarget.SelectTemplate(windows,
+            new[] { PowerApi.Balanced, PowerApi.HighPerformance }) == (ultimate ? PowerApi.UltimateTemplate : PowerApi.HighPerformance));
+        var profile = new SystemProfile
+        {
+            Windows = windows, CpuName = "Test", CpuVendor = "Intel", Cpu = Topo(new[] { (new[] { 0 }, (byte)0) }, Array.Empty<(ulong, uint)>()),
+            FormFactor = FormFactor.Desktop, FormFactorEvidence = "", Gpus = Array.Empty<GpuInfo>(),
+            Security = new SecurityInfo(null, false, null), Software = new SoftwareInfo(),
+            NetAdapters = new[]
+            {
+                new NicInfo { Name = "test NIC", ClassKey = @"HKLM\SOFTWARE\StutterGuard-test-not-installed", InstanceId = "test",
+                    Params = new() { new("*EEE", "EEE", "1", new() { ("0", "Disabled") }) },
+                    HiddenValues = new() { "ASPM" } },
+            },
+        };
+        var journal = new Journal(Path.Combine(Path.GetTempPath(), "sg-compat-" + Guid.NewGuid().ToString("N") + ".json"));
+        var power = PowerModule.Build(profile, journal, () => new AppOptions()).ToList();
+        Check($"build {build}: Fast Startup eligibility", (power.Single(t => t.Info.Id == "power.fast-startup").Detect().Status == TweakStatus.NotApplicable) == !win8);
+        Check($"build {build}: EPP and USB 3 rows are filtered", power.Any(t => t.Info.Id == "power.cpu.epp") == !legacy &&
+            power.Any(t => t.Info.Id == "power.usb.link-power") == win8);
+        var boot = BootTasksModule.Build(profile, journal, () => new AppOptions());
+        Check($"build {build}: global timer switch eligibility", (boot.Single(t => t.Info.Id == "boot.global-timer").Detect().Status != TweakStatus.NotApplicable) == global);
+        var nic = NetworkModule.Build(profile, journal).ToList();
+        Check($"build {build}: known NIC property retained, legacy uses reboot and skips hidden overrides",
+            nic.Single(t => t.Info.Id.EndsWith(".*EEE", StringComparison.Ordinal)).Info.NeedsReboot == legacy &&
+            nic.Any(t => t.Info.Id.EndsWith(".ASPM", StringComparison.Ordinal)) == !legacy);
+        Check($"build {build}: boot agent skips legacy NIC override and requires WMI support",
+            DevicePower.BuildApplyScript(windows).Contains(legacy ? "$legacy = $true" : "$legacy = $false") &&
+            (DevicePower.NotApplicable(windows, null) is not null) == legacy && DevicePower.NotApplicable(windows, 1) is null);
+    }
+    var win81 = new WindowsInfo("fixture", "", 9600, 0, "");
+    Check("legacy falls back to a copy of Balanced, not the active OEM plan", PowerPlanTarget.SelectTemplate(win81, new[] { PowerApi.Balanced }) == PowerApi.Balanced);
+    Check("legacy does not invent a missing template", PowerPlanTarget.SelectTemplate(win81, Array.Empty<Guid>()) is null);
+    var noFramework = new TimerTaskTweak(new Journal(Path.Combine(Path.GetTempPath(), "unused-" + Guid.NewGuid())),
+        () => new AppOptions(), defaultOn: true, hasFramework: () => false);
+    var timer = noFramework.Detect();
+    Check("timer without CLR 4 is unavailable and explains the prerequisite",
+        timer.Status == TweakStatus.NotApplicable && timer.Note?.Contains(".NET Framework 4.x") == true);
 }
 Console.WriteLine("Row density: the needs-attention filter hides work already done, and nothing else");
 {
@@ -5848,8 +5911,9 @@ internal sealed class FakeDriftTweak : TweakBase
 
     public int ApplyCount { get; private set; }
     public bool FailOnApply { get; init; }
+    public string? BlockedReason { get; init; }
 
-    protected override Probe Read() => new(Matches, Matches ? "tuned" : "stock", "tuned");
+    protected override Probe Read() => new(Matches, Matches ? "tuned" : "stock", "tuned", BlockedReason);
 
     public override void Apply(TweakContext ctx)
     {

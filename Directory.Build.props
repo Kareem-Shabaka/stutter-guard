@@ -6,10 +6,10 @@
 
   <!-- One place to bump the version for every project in the solution. -->
   <PropertyGroup>
-    <Version>1.4.3</Version>
+    <Version>1.4.3-legacy.1</Version>
     <AssemblyVersion>1.4.3.0</AssemblyVersion>
     <FileVersion>1.4.3.0</FileVersion>
-    <InformationalVersion>1.4.3</InformationalVersion>
+    <InformationalVersion>1.4.3-legacy.1</InformationalVersion>
     <!-- Never append +<commit>: the version the app shows must be the version you shipped. -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- Reproducible output, measured rather than assumed.
@@ -22,10 +22,16 @@
          ContinuousIntegrationBuild is what makes the SDK stop writing machine-specific paths.
          The claim is testable:  build.cmd's verify-repro switch. -->
     <Deterministic>true</Deterministic>
+    <LangVersion>11.0</LangVersion>
     <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
     <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <Product>Stutter Guard</Product>
     <Company>Kareem Shabaka</Company>
     <Copyright>Copyright (C) 2026 Kareem Shabaka. Licensed under the GNU General Public License v3.0 or later; commercial licensing available on request.</Copyright>
   </PropertyGroup>
+  <!-- Use the same C# 11 compiler for all projects without requiring a newer SDK on legacy Windows. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Net.Compilers.Toolset" Version="4.8.0" PrivateAssets="all" />
+  </ItemGroup>
 </Project>

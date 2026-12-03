@@ -192,7 +192,7 @@ public sealed class AppOptions
         if (p.IsLaptop) o.Cleanup = DpcTweaker.Core.Catalog.CleanupPreset.Laptop;
         if (p.IsLaptop)
         {
-            o.PlanTarget = PlanTargetKind.CurrentActive;
+            o.PlanTarget = p.Windows.IsLegacy ? PlanTargetKind.TunedUltimate : PlanTargetKind.CurrentActive;
             o.PowerProfile = PowerProfileKind.Full;
         }
         else if (p.ParkingDependentCpu && !p.Software.ProcessLasso)

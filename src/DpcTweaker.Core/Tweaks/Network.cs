@@ -122,6 +122,9 @@ public sealed class NicPropertyTweak : TweakBase, IBatchFinisher
 
     protected override Probe Read()
     {
+        if (Info.NeedsReboot && (!RegistryOps.KeyExists(_nic.ClassKey + @"\Ndi\params\" + _keyword)
+            || CfgMgr.Locate(_nic.InstanceId) is not uint dn || (CfgMgr.Status(dn).Status & CfgMgr.DN_STARTED) == 0))
+            return new Probe(false, "unavailable", Text(_target), "The running adapter or its driver property was not found.");
         string? cur = RegWrite.AsText(RegistryOps.Read(_nic.ClassKey, _keyword));
         string current = cur is null ? $"driver default: {Text(_param?.Default)}" : Text(cur);
         bool ok = (cur ?? _param?.Default) == _target;
@@ -137,9 +140,11 @@ public sealed class NicPropertyTweak : TweakBase, IBatchFinisher
     /// <summary>The driver reads its properties when it starts: restart the adapter once (2-5 s offline).</summary>
     public void Finish()
     {
+        if (Info.NeedsReboot) return;
         if (_nic.NetCfgInstanceId is null) throw new InvalidOperationException("Restart the adapter or Windows to use the new values.");
         string script = $$"""
-            $a = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceGuid -eq {{PowerShellBridge.Quote(_nic.NetCfgInstanceId)}} } | Select-Object -First 1
+            if (-not (Get-Command Restart-NetAdapter -ErrorAction SilentlyContinue)) { '{"ok":false}'; return }
+            $a = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { [string]$_.InterfaceGuid -eq {{PowerShellBridge.Quote(_nic.NetCfgInstanceId)}} } | Select-Object -First 1
             if ($a) { Restart-NetAdapter -InputObject $a -Confirm:$false -ErrorAction Stop; '{"ok":true}' } else { '{"ok":false}' }
             """;
         var r = PowerShellBridge.RunJson(script, 60_000);
@@ -211,6 +216,7 @@ public static class NetworkModule
 
     public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal)
     {
+        bool legacy = profile.Windows.IsLegacy;
         foreach (var nic in profile.NetAdapters.Where(n => !n.IsWifi))
         {
             string group = nic.Name + (nic.Connected == true ? " (connected)" : nic.Connected == false ? " (not connected)" : "");
@@ -221,7 +227,7 @@ public static class NetworkModule
                 {
                     string? target;
                     if (rule.HiddenOnly)
-                        target = nic.HiddenValues.Contains(kw) ? "0" : null;
+                        target = !legacy && nic.HiddenValues.Contains(kw) ? "0" : null;
                     else
                         target = nic.Param(kw) is { } p ? OffValue(p) : null;
                     if (target is null) continue;
@@ -235,16 +241,18 @@ public static class NetworkModule
                         What = rule.What + $" Registry keyword {kw}.",
                         Why = rule.Why,
                         Cost = rule.Cost,
-                        CanBreak = rule.CanBreak + " Applying restarts the adapter once (2-5 s offline).",
+                        CanBreak = rule.CanBreak + (legacy ? " Restart Windows to load the new driver settings." : " Applying restarts the adapter once (2-5 s offline)."),
                         Evidence = rule.Evidence,
                         CostClass = rule.CostClass,
                         Risk = rule.Risk,
+                        NeedsReboot = legacy,
                         DefaultSelected = profile.IsLaptop ? rule.OnForLaptop : rule.OnForDesktop,
                     }, journal, nic, kw, target);
                     break;
                 }
             }
 
+            if (legacy) continue;
             // Anything else that looks like power saving: shown, never ticked.
             foreach (var p in nic.Params.Where(p => !handled.Contains(p.Keyword) && LooksLikePower.IsMatch(p.Description + " " + p.Keyword)))
             {

@@ -1152,6 +1152,7 @@ public class ModulePageViewModel : PageViewModel
                       (failed.Count > 0 ? " Failed: " + string.Join("; ", failed.Select(f => $"{f.Tweak.Info.Title}: {f.Error}")) : "") +
                       (engine.LastFinishErrors.Count > 0 ? " " + string.Join(" ", engine.LastFinishErrors) : "");
             if (engine.LastFinishErrors.Count > 0) _main.ForceRestartNeeded();
+            if (results.Any(r => r.Ok && r.Tweak.Info.NeedsReboot)) _main.ForceRestartNeeded();
         }
         finally
         {
@@ -1238,7 +1239,8 @@ public sealed class PowerOptionsViewModel : ObservableObject
         Targets = new()
         {
             new(PlanTargetKind.TunedUltimate, "I manage core placement myself",
-                "Uses the app's own copy of Ultimate Performance, with Windows core parking off so Windows cannot move a game between CCDs. " +
+                (p.Windows.SupportsUltimatePlan ? "Uses Ultimate Performance. " : "Uses a copy of High Performance, or Balanced if unavailable. ") +
+                "The tuned settings request that Windows keep cores unparked. " +
                 "Games are held on the game cores by your own rules, so pair this with Process Lasso: without it, background work is free to sit on the interrupt CPUs. " +
                 "Costs more idle power and heat than letting Windows decide."),
             new(PlanTargetKind.Balanced, "Let Windows place games",
