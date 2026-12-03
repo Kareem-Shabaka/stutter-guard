@@ -1,6 +1,20 @@
 # Stutter Guard fork patches
 
-Base: `upstream/main` at `c3ca99f530c0fe2120e4bfc2492cdbe8f2d4ca0a`. The source branch in this fork is `windows-legacy`; `main` stays on the upstream baseline.
+For `1.4.3-legacy.1`, apply `legacy-1.4.3.patch` with `git apply --index` on `upstream/main` at `396a1454ee5b556245a86b70ad9f63c78ac2f414` (upstream `v1.4.3`). This patch contains the complete legacy source diff for that base. The source branch is `windows-legacy`.
+
+To verify in a disposable worktree (Git Bash, from the root):
+
+```bash
+repo="$PWD"
+git worktree add --detach ../stutter-guard-patch-replay 396a1454ee5b556245a86b70ad9f63c78ac2f414
+git -C ../stutter-guard-patch-replay apply --index "$repo/patches/legacy-1.4.3.patch"
+git -C ../stutter-guard-patch-replay diff --cached --exit-code 1.4.3-legacy.1 -- . ':!.gitattributes' ':!patches'
+git worktree remove --force ../stutter-guard-patch-replay
+```
+
+## Historical series: `1.4.2-legacy.2`
+
+Base: `upstream/main` at `c3ca99f530c0fe2120e4bfc2492cdbe8f2d4ca0a`.
 
 Apply in order:
 
@@ -15,9 +29,10 @@ To reproduce the source in an existing clone of the fork (Git Bash, from the roo
 repo="$PWD"
 git worktree add --detach ../stutter-guard-patch-replay c3ca99f530c0fe2120e4bfc2492cdbe8f2d4ca0a
 git -C ../stutter-guard-patch-replay am "$repo"/patches/[0-9][0-9][0-9][0-9]-*.patch
-git -C ../stutter-guard-patch-replay diff --exit-code HEAD windows-legacy -- . ':!.gitattributes' ':!patches'
+git -C ../stutter-guard-patch-replay diff --exit-code HEAD 1.4.2-legacy.2 -- . ':!.gitattributes' ':!patches'
+git worktree remove ../stutter-guard-patch-replay
 ```
 
-Do not apply the patches to `windows-legacy` itself: the changes are already in its history. When adding a source change, export the source commit with `git format-patch -1 --no-signature --start-number <next-number> -o patches`, and update the table. Keep the archive/documentation commit out of the series.
+Do not apply either patch set to `windows-legacy` itself: the changes are already in its history.
 
 Verification for this series: Release build, 1,538 self-test checks, 27 temporary HKCU registry round-trip checks and standalone EXE read-only scan on Windows Embedded 8.1 Industry Enterprise x64 (build 9600). Windows 7 SP1, 8.0 and 10/11 were tested with simulated profiles, not separately booted for this release. Windows 8.0 is experimental. No live system tweaks were applied.

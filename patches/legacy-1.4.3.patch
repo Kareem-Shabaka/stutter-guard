@@ -1,0 +1,1652 @@
+diff --git a/.github/workflows/build-and-release.yml b/.github/workflows/build-and-release.yml
+index 854a5205e8ac0ddad3dd44a159e2711f1146272d..93e3d69b26266da77ee5ab83632ae2f1d9906a78 100644
+--- a/.github/workflows/build-and-release.yml
++++ b/.github/workflows/build-and-release.yml
+@@ -5,6 +5,7 @@ on:
+     branches:
+       - main
+       - master
++      - windows-legacy
+     tags:
+       - 'v*'
+   pull_request:
+@@ -30,7 +31,7 @@ jobs:
+       - name: Setup .NET SDK
+         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+         with:
+-          dotnet-version: '10.0.x'
++          global-json-file: global.json
+ 
+       # The embedded timer agent is built here from its source with the same in-box compiler the
+       # project documents, then copied over the asset the core project embeds, so the shipped
+diff --git a/AGENTS.md b/AGENTS.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..0096dc94e7d88777e90a4ea852f81ed1acc864f6
+--- /dev/null
++++ b/AGENTS.md
+@@ -0,0 +1,6 @@
++# Stutter Guard Legacy
++
++- Develop the x64 Windows 7 SP1 / 8 / 8.1 port in `FeraVolt/stutter-guard:windows-legacy`. Keep `main` as the upstream base and record fork changes in `patches/`.
++- Use .NET SDK 6.0.428 (`global.json`); the compiler is a build-only dependency. Keep WPF and a self-contained `publish\StutterGuard.exe`.
++- Keep scans read-only, system changes journalled, and rollback usable without this executable. Do not exercise live tweaks on a user's machine without permission.
++- Check with `dotnet build StutterGuard.sln -c Release`, `dotnet run --project tests/DpcTweaker.SelfTest -c Release`, and `build.cmd`. Verify the single published EXE on target Windows separately.
+\ No newline at end of file
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index a6adec0c05fb515ab53bdfc1c91826995abfb325..ffe8d6ea6eddcb9276038fcc1ea47af7483f415a 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -2,7 +2,7 @@
+ 
+ ## Build and test
+ 
+-Needs the .NET 10 SDK on Windows x64.
++Needs the .NET 6.0.428 SDK on Windows x64 (`global.json`). Add the SDK folder to `PATH` if using the ZIP.
+ 
+ ```powershell
+ dotnet build -c Release
+@@ -14,7 +14,7 @@ The self-test executable has no third-party dependencies by design, so it runs a
+ A pull request that changes behaviour without an assertion covering it is likely to be asked for one.
+ 
+ Note what the test project does **not** cover: it references `DpcTweaker.Core` and `DpcTweaker.UI` - the
+-view models are plain `net10.0` so their rules can be asserted headlessly - but it never constructs a
++view models are plain `net6.0` so their rules can be asserted headlessly - but it never constructs a
+ window. XAML, binding resolution and the shell are not exercised by it, so a green run says nothing about
+ the interface. If you change the UI, a build is the minimum and a screenshot is better.
+ 
+diff --git a/Directory.Build.props b/Directory.Build.props
+index d4372b986d82de0f4c1274dea6ce847eaaaa2f17..5494673407236657ff6ebc8eb9f07d85f4a4a82e 100644
+--- a/Directory.Build.props
++++ b/Directory.Build.props
+@@ -6,10 +6,10 @@
+ 
+   <!-- One place to bump the version for every project in the solution. -->
+   <PropertyGroup>
+-    <Version>1.4.3</Version>
++    <Version>1.4.3-legacy.1</Version>
+     <AssemblyVersion>1.4.3.0</AssemblyVersion>
+     <FileVersion>1.4.3.0</FileVersion>
+-    <InformationalVersion>1.4.3</InformationalVersion>
++    <InformationalVersion>1.4.3-legacy.1</InformationalVersion>
+     <!-- Never append +<commit>: the version the app shows must be the version you shipped. -->
+     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+     <!-- Reproducible output, measured rather than assumed.
+@@ -22,10 +22,16 @@
+          ContinuousIntegrationBuild is what makes the SDK stop writing machine-specific paths.
+          The claim is testable:  build.cmd's verify-repro switch. -->
+     <Deterministic>true</Deterministic>
++    <LangVersion>11.0</LangVersion>
+     <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+     <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
++    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+     <Product>Stutter Guard</Product>
+     <Company>Kareem Shabaka</Company>
+     <Copyright>Copyright (C) 2026 Kareem Shabaka. Licensed under the GNU General Public License v3.0 or later; commercial licensing available on request.</Copyright>
+   </PropertyGroup>
++  <!-- Use the same C# 11 compiler for all projects without requiring a newer SDK on legacy Windows. -->
++  <ItemGroup>
++    <PackageReference Include="Microsoft.Net.Compilers.Toolset" Version="4.8.0" PrivateAssets="all" />
++  </ItemGroup>
+ </Project>
+\ No newline at end of file
+diff --git a/README.md b/README.md
+index d1e4ed62f390197b42ef28a7ee3333429c40113e..121b3e99907f709c3f62851bd776c257af18afda 100644
+--- a/README.md
++++ b/README.md
+@@ -1,10 +1,7 @@
+-# Stutter Guard
++# Stutter Guard Legacy
+ 
+ [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
+-[![.NET 10.0](https://img.shields.io/badge/.NET-10.0%20(LTS)-purple.svg)](https://dotnet.microsoft.com/)
+-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078d4.svg)](https://microsoft.com/windows)
+-[![Version](https://img.shields.io/badge/Version-1.4.3-brightgreen.svg)](https://github.com/Kareem-Shabaka/stutter-guard/releases)
+-[![Tests](https://img.shields.io/badge/self--tests-1%2C599%20passing-success.svg)](tests/DpcTweaker.SelfTest)
++[![.NET 6.0](https://img.shields.io/badge/.NET-6.0-purple.svg)](https://dotnet.microsoft.com/)
+ [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Kareem-Shabaka)
+ [![Patreon](https://img.shields.io/badge/Patreon-Support-FF424D?logo=patreon&logoColor=white)](https://patreon.com/StutterGuard)
+ [![YouTube](https://img.shields.io/badge/YouTube-48s%20Overview-FF0000?logo=youtube&logoColor=white)](https://youtu.be/hSQf3agqU3s)
+@@ -21,12 +18,14 @@ network) to a dedicated first-thread core - keeping CPU 0/1 clear on every syste
+ V-Cache CCD or P-cores free of devices on split-topology CPUs. Every change is journalled before it
+ runs, so you can revert all of it, even from Safe Mode.**
+ 
+-[![Download Stutter Guard 1.4.3](https://img.shields.io/badge/Download-Stutter%20Guard%201.4.3-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Kareem-Shabaka/stutter-guard/releases/latest)
++[![Download Stutter Guard Legacy](https://img.shields.io/badge/Download-Stutter%20Guard%20Legacy-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/FeraVolt/stutter-guard/releases/latest)
+ [![Sponsor Stutter Guard](https://img.shields.io/badge/Sponsor%20on%20GitHub-%E2%9D%A4-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Kareem-Shabaka)
+ [![Support on Patreon](https://img.shields.io/badge/Support%20on-Patreon-FF424D?style=for-the-badge&logo=patreon&logoColor=white)](https://patreon.com/StutterGuard)
+ [![Watch 48s Overview](https://img.shields.io/badge/Watch-48s%20Overview-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/hSQf3agqU3s)
+ 
+-One self-contained `.exe`, about 65 MB, Windows 10 or 11 x64. No installer, no .NET runtime, no account.
++This fork's `windows-legacy` branch adds support for older x64 Windows while retaining the Windows 10/11 paths. Windows 8.0 is experimental.
++It preserves the WPF layout with classic system controls and ships as one self-contained `StutterGuard.exe`.
++No installer, account or separate .NET 6 installation is required. Screenshots below are from the upstream Fluent UI.
+ 
+ ![Stutter Guard Interrupts tab showing per-core topology plan for GPU, USB, audio, and NIC RSS](docs/images/app-interrupts.png)
+ 
+@@ -157,20 +156,31 @@ nothing here raises a clock, lowers a power limit or removes a core from the sch
+ 
+ ## Install in three steps
+ 
+-**1. Download and verify.** Get `StutterGuard.exe` and `StutterGuard.exe.sha256` from the
+-[releases page](https://github.com/Kareem-Shabaka/stutter-guard/releases/latest), then check the hash:
++**1. Build and verify.** Run `build.cmd` with the .NET 6.0.428 SDK on `PATH`, or get the legacy
++build and its checksum from the [fork's releases](https://github.com/FeraVolt/stutter-guard/releases) if published:
+ 
+ ```powershell
+-Get-FileHash .\StutterGuard.exe -Algorithm SHA256
++certutil -hashfile .\StutterGuard.exe SHA256
+ ```
+ 
+ **2. Run it.** Windows asks for administrator rights, because interrupt and power settings are machine
+-scope. Single self-contained file, about 65 MB - there is no .NET runtime to install.
++scope. The EXE contains its own .NET runtime and unpacks native libraries at launch.
+ 
+ **3. Press a button that says what it does.** It scans first and changes nothing until you do. Every
+ action states what it is about to change, and states both counts before a tier switch.
+ 
+-Windows 10 or 11, x64.
++Use a fully patched x64 system and the compatible Visual C++ 2015–2019 x64 Redistributable.
++See [Microsoft's .NET installation guide](https://learn.microsoft.com/dotnet/core/install/windows) for Windows 7 SP1 prerequisites.
++The PowerShell 2 fallback requires the .NET Framework 3.5 Windows feature (called 3.5.1 in Windows 7).
++The optional logon timer task needs 64-bit .NET Framework 4.x; it is unavailable when the framework is missing. The main EXE does not require it.
++.NET 6 is end-of-life. This build does not support 32-bit Windows.
++
++| Windows (x64) | Runtime verification |
++| :--- | :--- |
++| 8.1 | The standalone EXE launched and completed a read-only scan on Windows Embedded 8.1 Industry Enterprise (build 9600). No live tweaks were applied. |
++| 7 SP1 | Version-specific rules tested with simulated profiles; standalone EXE not tested on this OS. |
++| 8.0 | Version-specific rules tested with simulated profiles; standalone EXE not tested, and Windows 8.0 was not on Microsoft's .NET 6 support list. |
++| 10 / 11 | Version-specific rules tested with simulated profiles; this legacy build was not separately run on these OS versions. |
+ 
+ ---
+ 
+@@ -270,8 +280,11 @@ you the exact payload - destination, full text, every attachment and its size -
+ No destination is built into the program: an address is configured once on your machine, and with none set
+ the buttons say so and the report is saved to a file instead.
+ 
+-**Windows 10?**
+-Yes, 10 and 11, x64.
++**Windows 10 or 11?**
++Use the [upstream build](https://github.com/Kareem-Shabaka/stutter-guard/releases) for modern Windows.
++On Windows 7–8.1, the tuned plan copies High Performance (or Balanced if High Performance is unavailable). The app checks settings against that plan before writing, and driver property changes take effect after a Windows restart. Fast Startup and the full RSS range are not offered on Windows 7; Windows 8/8.1 only offer RSS placement for a driver exposing the required controls. Legacy MSI changes are opt-in and require a driver-provided MSI value. The modern service-default catalog is not used to reset legacy service defaults.
++
++See [`patches/README.md`](patches/README.md) for the fork's patch series and how to replay it over upstream `main`.
+ 
+ ---
+ 
+diff --git a/build.cmd b/build.cmd
+index 404e680e41d3bd4b9c8c29719fdca64052038796..3b2335eb44eeb6c7496bfceef7831d221a4729ce 100644
+--- a/build.cmd
++++ b/build.cmd
+@@ -1,5 +1,5 @@
+ @echo off
+-rem Stutter Guard - build. Needs the .NET 10 SDK:  winget install Microsoft.DotNet.SDK.10
++rem Stutter Guard Legacy - build. Needs the .NET SDK from global.json on PATH.
+ rem Output: publish\StutterGuard.exe (one self-contained file). Log: build-log.txt
+ setlocal
+ cd /d "%~dp0"
+@@ -12,7 +12,7 @@ echo Stutter Guard build %DATE% %TIME% > "%LOG%"
+ 
+ where dotnet >> "%LOG%" 2>&1
+ if errorlevel 1 (
+-  echo .NET SDK not found. Install it with:  winget install Microsoft.DotNet.SDK.10 >> "%LOG%"
++  echo Install .NET SDK 6.0.428 and add its folder to PATH. >> "%LOG%"
+   type "%LOG%"
+   exit /b 1
+ )
+@@ -21,7 +21,11 @@ dotnet --list-sdks >> "%LOG%" 2>&1
+ echo. >> "%LOG%"
+ echo === self tests === >> "%LOG%"
+ dotnet run --project tests\DpcTweaker.SelfTest -c Release >> "%LOG%" 2>&1
+-if errorlevel 1 echo SELF TESTS FAILED >> "%LOG%"
++if errorlevel 1 (
++  echo SELF TESTS FAILED >> "%LOG%"
++  type "%LOG%"
++  exit /b 1
++)
+ 
+ echo. >> "%LOG%"
+ echo === publish === >> "%LOG%"
+@@ -67,7 +71,7 @@ for %%P in (DpcTweaker.Core DpcTweaker.UI DpcTweaker.App) do (
+ echo Publishing 2 of 2, from a clean state and a different path...
+ dotnet publish src\DpcTweaker.App\DpcTweaker.App.csproj -c Release -o "%RB%" --nologo -v q
+ if errorlevel 1 goto :reprofail
+-powershell -NoProfile -ExecutionPolicy Bypass -Command "$a=(Get-FileHash '%RA%\StutterGuard.exe' -Algorithm SHA256).Hash; $b=(Get-FileHash '%RB%\StutterGuard.exe' -Algorithm SHA256).Hash; $sa=(Get-Item '%RA%\StutterGuard.exe').Length; $sb=(Get-Item '%RB%\StutterGuard.exe').Length; if ($a -eq $b) { Write-Host ('REPRODUCIBLE  ' + $sa + ' bytes  ' + $a); exit 0 } else { Write-Host 'NOT REPRODUCIBLE'; Write-Host ('  ' + $sa + ' bytes  ' + $a); Write-Host ('  ' + $sb + ' bytes  ' + $b); exit 1 }"
++fc /b "%RA%\StutterGuard.exe" "%RB%\StutterGuard.exe" >NUL
+ if errorlevel 1 goto :reprofail
+ rmdir /s /q "%RA%" 2>nul
+ rmdir /s /q "%RB%" 2>nul
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index a68ac56ca8458a1a4e43721a9f91cd2aaa5cdbbd..d40aae3e30675ebae5c3b03855e6cd9ed6259657 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -62,7 +62,7 @@ hold), registry round-tripping for every value kind including `REG_MULTI_SZ` ele
+ newlines, the preset ladder and its two absolute rules, and hostile-input handling.
+ 
+ It references `DpcTweaker.Core` and `DpcTweaker.UI`. The second is there because the view models are plain
+-`net10.0` with no WPF types in them, which makes the rules that live there - one preset tier per tab, a
++`net6.0` with no WPF types in them, which makes the rules that live there - one preset tier per tab, a
+ suppressed plan advertising no plan lines, a leftover row surviving a path switch - assertable in a console
+ process. That is still not the window: **XAML, binding resolution and the shell are outside it**, so a green
+ run is evidence about the engine and the view models, and never about a window anyone has looked at.
+diff --git a/global.json b/global.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d5c10e7d8f1f5739dd4cadc91553142df88353d
+--- /dev/null
++++ b/global.json
+@@ -0,0 +1,6 @@
++{
++  "sdk": {
++    "version": "6.0.428",
++    "rollForward": "disable"
++  }
++}
+\ No newline at end of file
+diff --git a/src/DpcTweaker.App/App.xaml b/src/DpcTweaker.App/App.xaml
+index 94f7b254e0bd1303e14cc6f27389444a0cf9b383..c0e4c07ad22c39e5a7d5409846519c1537c6a1bb 100644
+--- a/src/DpcTweaker.App/App.xaml
++++ b/src/DpcTweaker.App/App.xaml
+@@ -1,11 +1,22 @@
+ <Application x:Class="DpcTweaker.App.App"
+              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+-             ThemeMode="System">
++             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+     <Application.Resources>
+         <ResourceDictionary>
+             <BooleanToVisibilityConverter x:Key="BoolToVis" />
+ 
++            <!-- WPF 6 has no Fluent theme; keep the existing layout and use system colors. -->
++            <SolidColorBrush x:Key="SolidBackgroundFillColorBaseBrush" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
++            <SolidColorBrush x:Key="TextFillColorPrimaryBrush" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
++            <SolidColorBrush x:Key="CardBackgroundFillColorDefaultBrush" Color="{DynamicResource {x:Static SystemColors.ControlColorKey}}" />
++            <SolidColorBrush x:Key="CardStrokeColorDefaultBrush" Color="{DynamicResource {x:Static SystemColors.ActiveBorderColorKey}}" />
++            <SolidColorBrush x:Key="DividerStrokeColorDefaultBrush" Color="{DynamicResource {x:Static SystemColors.ActiveBorderColorKey}}" />
++            <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="{DynamicResource {x:Static SystemColors.HotTrackColorKey}}" />
++            <SolidColorBrush x:Key="SystemFillColorCautionBrush" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
++            <Style x:Key="AccentButtonStyle" TargetType="Button">
++                <Setter Property="FontWeight" Value="SemiBold" />
++            </Style>
++
+             <!-- Chips work on light and dark backgrounds: saturated fill, white text. -->
+             <Style x:Key="ChipText" TargetType="TextBlock">
+                 <Setter Property="Foreground" Value="White" />
+@@ -85,8 +96,8 @@
+                 <Setter Property="Margin" Value="0,0,0,6" />
+             </Style>
+ 
+-            <!-- Prominent sponsor button: high-contrast pink across light and dark Fluent themes. -->
+-            <Style x:Key="SponsorButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
++            <!-- Prominent sponsor button: high-contrast pink. -->
++            <Style x:Key="SponsorButtonStyle" TargetType="Button">
+                 <Setter Property="Background" Value="#D81B60" />
+                 <Setter Property="Foreground" Value="White" />
+                 <Setter Property="BorderBrush" Value="#AD1457" />
+@@ -104,8 +115,8 @@
+                 </Style.Triggers>
+             </Style>
+ 
+-            <!-- Prominent Patreon button: brand coral across light and dark Fluent themes. -->
+-            <Style x:Key="PatreonButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
++            <!-- Prominent Patreon button: brand coral. -->
++            <Style x:Key="PatreonButtonStyle" TargetType="Button">
+                 <Setter Property="Background" Value="#E63946" />
+                 <Setter Property="Foreground" Value="White" />
+                 <Setter Property="BorderBrush" Value="#C1121F" />
+diff --git a/src/DpcTweaker.App/DpcTweaker.App.csproj b/src/DpcTweaker.App/DpcTweaker.App.csproj
+index 6799797cf6a3fcff874152007b48aa9775cce1c0..dd771ff1264dc7d1f0656b80a03f2776f8e51e07 100644
+--- a/src/DpcTweaker.App/DpcTweaker.App.csproj
++++ b/src/DpcTweaker.App/DpcTweaker.App.csproj
+@@ -2,32 +2,23 @@
+ 
+   <PropertyGroup>
+     <OutputType>WinExe</OutputType>
+-    <TargetFramework>net10.0-windows</TargetFramework>
++    <TargetFramework>net6.0-windows</TargetFramework>
+     <UseWPF>true</UseWPF>
+     <Nullable>enable</Nullable>
+     <ImplicitUsings>disable</ImplicitUsings>
+-    <LangVersion>latest</LangVersion>
+     <AssemblyName>StutterGuard</AssemblyName>
+     <RootNamespace>DpcTweaker.App</RootNamespace>
+     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+     <ApplicationManifest>app.manifest</ApplicationManifest>
+     <Description>Measured, reversible DPC latency and stutter tuning for Windows.</Description>
+     <Authors>Kareem Shabaka</Authors>
+-    <!-- Fluent theme (ThemeMode) is marked experimental in some .NET versions. -->
+-    <NoWarn>$(NoWarn);WPF0001;CA1416</NoWarn>
++    <NoWarn>$(NoWarn);CA1416</NoWarn>
+     <!-- One self-contained .exe -->
+     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+     <SelfContained>true</SelfContained>
+     <PublishSingleFile>true</PublishSingleFile>
+     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+-    <!-- No debug info in Release. Measured on 2026-11-15: with DebugType=embedded the same commit
+-         built in two directories produced two different binaries (65,460,090 / 65,460,096 / 65,460,939
+-         bytes), and with DebugType=none the same three builds produced one binary, byte for byte.
+-         The whole difference was the debug block - the PE TimeDateStamp at offset 0x88 plus the
+-         CodeView/PDB hashes. Keeping the PDB for Debug builds is what debugging needs; the release
+-         binary is smaller by about 22 KB without it. Prove it with:  build.cmd's verify-repro switch -->
+-    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+     <DebugType Condition="'$(Configuration)' != 'Release'">embedded</DebugType>
+   </PropertyGroup>
+ 
+diff --git a/src/DpcTweaker.App/app.manifest b/src/DpcTweaker.App/app.manifest
+index 6f6563e387ed988e74aad793962911fe81222b96..262293d44ff442dd19032605fe45611613ef54e4 100644
+--- a/src/DpcTweaker.App/app.manifest
++++ b/src/DpcTweaker.App/app.manifest
+@@ -11,12 +11,17 @@
+   </trustInfo>
+   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+     <application>
++      <!-- Windows 7, 8 and 8.1: allow Windows to report its real version. -->
++      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}" />
++      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}" />
++      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}" />
+       <!-- Windows 10 and 11 -->
+       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+     </application>
+   </compatibility>
+   <application xmlns="urn:schemas-microsoft-com:asm.v3">
+     <windowsSettings>
++      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>
+       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+       <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+     </windowsSettings>
+diff --git a/src/DpcTweaker.Core/Agent.cs b/src/DpcTweaker.Core/Agent.cs
+index 7eba81b3f5b18d18ac81fc65a21d4ecd353c091a..c573bbb454c0e51f7ca1672971f238b32084a253 100644
+--- a/src/DpcTweaker.Core/Agent.cs
++++ b/src/DpcTweaker.Core/Agent.cs
+@@ -17,8 +17,7 @@ public static int Run(string[] args)
+             switch (verb)
+             {
+                 case "device-power":
+-                    DevicePower.ApplyNow();
+-                    return 0;
++                    return DevicePower.ApplyNow().Failed == 0 ? 0 : 1;
+                 case "restore-device-power":
+                     DevicePower.RestoreFromBackup();
+                     return 0;
+diff --git a/src/DpcTweaker.Core/Detection/Detector.cs b/src/DpcTweaker.Core/Detection/Detector.cs
+index 95fceee1d521640c601fa77362a1b28f7bf5e80c..2799a73a24d568c0cc67ddb33b19f72f0b41cc4a 100644
+--- a/src/DpcTweaker.Core/Detection/Detector.cs
++++ b/src/DpcTweaker.Core/Detection/Detector.cs
+@@ -43,10 +43,7 @@ public static SystemProfile Detect(Action<string>? progress = null)
+         var (form, evidence) = DecideFormFactor(chassis, pcSystemType, battery, role);
+ 
+         progress?.Invoke("Finding GPUs and their drivers...");
+-        var presentDisplays = haveWmi
+-            ? wmi.Arr("display").Select(x => x.GetString() ?? "").Where(s => s.Length > 0).Select(s => s.ToUpperInvariant()).ToHashSet()
+-            : null;
+-        var gpus = FindGpus(presentDisplays);
++        var gpus = FindGpus();
+ 
+         foreach (var g in gpus.Where(g => g.Vendor == GpuVendor.Amd && g.DriverFile is not null))
+         {
+@@ -139,29 +136,30 @@ public static SystemProfile Detect(Action<string>? progress = null)
+     }
+ 
+     private const string WmiScript = """
+-        $o = [ordered]@{}
+-        $enc = Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue | Select-Object -First 1
++        $o = @{}
++        $enc = Get-WmiObject Win32_SystemEnclosure -ErrorAction SilentlyContinue | Select-Object -First 1
+         $o.chassis = @($enc.ChassisTypes | ForEach-Object { [int]$_ })
+-        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
++        $cs = Get-WmiObject Win32_ComputerSystem -ErrorAction SilentlyContinue
+         $o.pcSystemType = [int]$cs.PCSystemType
+         $o.manufacturer = [string]$cs.Manufacturer
+         $o.model = [string]$cs.Model
+         $o.hypervisor = [bool]$cs.HypervisorPresent
+-        $dg = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue
++        $dg = Get-WmiObject -Namespace root\Microsoft\Windows\DeviceGuard -Class Win32_DeviceGuard -ErrorAction SilentlyContinue
+         if ($dg) {
+             $o.vbs = [int]$dg.VirtualizationBasedSecurityStatus
+             $o.secRunning = @($dg.SecurityServicesRunning | ForEach-Object { [int]$_ })
+         }
+-        $o.display = @(Get-PnpDevice -PresentOnly -Class Display -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.InstanceId })
+         try {
+             $o.whea = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WHEA-Logger'; StartTime = (Get-Date).AddDays(-14) } -ErrorAction Stop).Count
+         } catch { $o.whea = 0 }
+         $o.lasso = (Test-Path "$env:ProgramFiles\Process Lasso") -or [bool](Get-Process -Name processgovernor -ErrorAction SilentlyContinue)
+         $o.vcache = [bool](Get-Service -Name amd3dvcacheSvc -ErrorAction SilentlyContinue)
+-        $o.gamebar = [bool](Get-AppxPackage -Name Microsoft.XboxGamingOverlay -ErrorAction SilentlyContinue)
+-        try { $o.hdd = @(Get-CimInstance -Namespace root\Microsoft\Windows\Storage -ClassName MSFT_PhysicalDisk -ErrorAction Stop | Where-Object { $_.MediaType -eq 3 -or $_.MediaType -eq 0 }).Count } catch { }
++        if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
++            $o.gamebar = [bool](Get-AppxPackage -Name Microsoft.XboxGamingOverlay -ErrorAction SilentlyContinue)
++        }
++        try { $o.hdd = @(Get-WmiObject -Namespace root\Microsoft\Windows\Storage -Class MSFT_PhysicalDisk -ErrorAction Stop | Where-Object { $_.MediaType -eq 3 -or $_.MediaType -eq 0 }).Count } catch { }
+         $o.timerTools = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'SetTimerResolution|TimerResolution|ISLC|TimerTool' } | ForEach-Object { [string]$_.ProcessName } | Select-Object -Unique)
+-        $o | ConvertTo-Json -Compress -Depth 4
++        ConvertTo-SgJson $o
+         """;
+ 
+     internal static (FormFactor, string) DecideFormFactor(List<int> chassis, int pcSystemType, bool? battery, int role)
+@@ -173,10 +171,11 @@ internal static (FormFactor, string) DecideFormFactor(List<int> chassis, int pcS
+         return (FormFactor.Desktop, "Desktop (no clear chassis type): " + ev);
+     }
+ 
+-    private static WindowsInfo ReadWindows()
++    internal static WindowsInfo ReadWindows()
+     {
+         const string k = @"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+-        int.TryParse(RegistryOps.ReadString(k, "CurrentBuildNumber"), out int build);
++        if (!int.TryParse(RegistryOps.ReadString(k, "CurrentBuildNumber"), out int build) || build <= 0)
++            build = Environment.OSVersion.Version.Build;
+         int ubr = (int)(RegistryOps.ReadDword(k, "UBR") ?? 0);
+         return new WindowsInfo(
+             RegistryOps.ReadString(k, "ProductName") ?? "Windows",
+@@ -187,7 +186,7 @@ private static WindowsInfo ReadWindows()
+     }
+ 
+     /// <summary>Display-class driver keys, matched to their PCI device instance, service and driver file.</summary>
+-    public static List<GpuInfo> FindGpus(HashSet<string>? presentInstanceIds)
++    public static List<GpuInfo> FindGpus()
+     {
+         // Driver reference "{class}\0000" -> (instance id, service)
+         var byDriverRef = new Dictionary<string, (string Instance, string? Service)>(StringComparer.OrdinalIgnoreCase);
+@@ -212,7 +211,7 @@ public static List<GpuInfo> FindGpus(HashSet<string>? presentInstanceIds)
+ 
+             byDriverRef.TryGetValue(DisplayClassGuid + "\\" + sub, out var dev);
+             if (dev.Instance is null) continue; // no PCI device (virtual/basic display or a leftover key)
+-            if (presentInstanceIds is not null && !presentInstanceIds.Contains(dev.Instance.ToUpperInvariant())) continue;
++            if (CfgMgr.Locate(dev.Instance) is null) continue;
+ 
+             string id = (RegistryOps.ReadString(key, "MatchingDeviceId") ?? dev.Instance).ToUpperInvariant();
+             GpuVendor vendor = id.Contains("VEN_1002") ? GpuVendor.Amd
+diff --git a/src/DpcTweaker.Core/Detection/SystemProfile.cs b/src/DpcTweaker.Core/Detection/SystemProfile.cs
+index 92df351b63f260e3cecf610c04e07cd60a35fe7a..36b2bac4007322e82cb3d651bb6cf64b40f74538 100644
+--- a/src/DpcTweaker.Core/Detection/SystemProfile.cs
++++ b/src/DpcTweaker.Core/Detection/SystemProfile.cs
+@@ -8,6 +8,11 @@ public enum FormFactor { Desktop, Laptop }
+ public sealed record WindowsInfo(string ProductName, string DisplayVersion, int Build, int Ubr, string Edition)
+ {
+     public bool IsWindows11 => Build >= 22000;
++    public bool IsLegacy => Build < 10240;
++    public bool SupportsFastStartup => Build >= 9200;
++    public bool SupportsUsb3LinkPower => Build >= 9200;
++    public bool SupportsRssRange => Build >= 9200;
++    public bool SupportsUltimatePlan => Build >= 17134;
+ 
+     /// <summary>GlobalTimerResolutionRequests exists on Windows 11 and Server 2022 (build 20348) and later.</summary>
+     public bool SupportsGlobalTimer => Build >= 20348;
+diff --git a/src/DpcTweaker.Core/Detection/SystemServices.cs b/src/DpcTweaker.Core/Detection/SystemServices.cs
+index 4662ec50a0fab3a0fa91cfe7058ac4debc714af1..7cd8cd108cc2466cf99a341a3758175efa6e1c2c 100644
+--- a/src/DpcTweaker.Core/Detection/SystemServices.cs
++++ b/src/DpcTweaker.Core/Detection/SystemServices.cs
+@@ -139,10 +139,10 @@ public static List<string> FindRealPrinters()
+ public static class ServiceScanner
+ {
+     private const string Script = """
+-        $list = foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue)) {
+-            [ordered]@{ n = [string]$s.Name; d = [string]$s.DisplayName; st = [string]$s.State; a = [string]$s.StartName; p = [string]$s.PathName; ds = [string]$s.Description }
++        $list = foreach ($s in @(Get-WmiObject Win32_Service -ErrorAction Stop)) {
++            @{ n = [string]$s.Name; d = [string]$s.DisplayName; st = [string]$s.State; a = [string]$s.StartName; p = [string]$s.PathName; ds = [string]$s.Description }
+         }
+-        @{ s = @($list) } | ConvertTo-Json -Compress -Depth 4
++        ConvertTo-SgJson @{ s = @($list) }
+         """;
+ 
+     public static List<ServiceInfo> Scan()
+diff --git a/src/DpcTweaker.Core/DpcTweaker.Core.csproj b/src/DpcTweaker.Core/DpcTweaker.Core.csproj
+index 1fd1dbd4d57e4e81acff95736bf84fa6df7df85c..3fcf47efb15c66c4e871d72fdc617b3154848812 100644
+--- a/src/DpcTweaker.Core/DpcTweaker.Core.csproj
++++ b/src/DpcTweaker.Core/DpcTweaker.Core.csproj
+@@ -2,16 +2,15 @@
+ 
+   <!--
+     DPC Latency Tweaker - core engine (detection, tweaks, journal, backups).
+-    Plain net10.0 on purpose: it only uses APIs from the shared framework
+-    (Registry, P/Invoke, COM via dynamic), so it builds anywhere without NuGet.
++    Plain net6.0 on purpose: it only uses runtime APIs from the shared framework
++    (Registry, P/Invoke, COM via dynamic), so it builds without WPF.
+     It only *runs* on Windows.
+   -->
+   <PropertyGroup>
+-    <TargetFramework>net10.0</TargetFramework>
++    <TargetFramework>net6.0</TargetFramework>
+     <Nullable>enable</Nullable>
+     <ImplicitUsings>enable</ImplicitUsings>
+     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+-    <LangVersion>latest</LangVersion>
+     <RootNamespace>DpcTweaker.Core</RootNamespace>
+     <AssemblyName>DpcTweaker.Core</AssemblyName>
+     <Authors>Kareem Shabaka</Authors>
+@@ -29,6 +28,7 @@
+   </ItemGroup>
+ 
+   <ItemGroup>
++    <Compile Include="..\RequiredMembers.cs" Link="RequiredMembers.cs" />
+     <EmbeddedResource Include="Assets\DpcTimerRes.exe" LogicalName="DpcTimerRes.exe" />
+     <EmbeddedResource Include="Catalog\services.json" LogicalName="services.json" />
+     <EmbeddedResource Include="Catalog\tasks.json" LogicalName="tasks.json" />
+diff --git a/src/DpcTweaker.Core/Engine.cs b/src/DpcTweaker.Core/Engine.cs
+index 78fe69d9fc92109c1d535cb3c99e16af931a2ff3..62eece91fe4c0f496a54596f50bf56a12eeeadeb 100644
+--- a/src/DpcTweaker.Core/Engine.cs
++++ b/src/DpcTweaker.Core/Engine.cs
+@@ -183,6 +183,13 @@ private void AddPlanNotes(List<ITweak> built)
+ 
+     private TweakContext NewContext() => new(Journal, () => _sessionBackup ??= BackupSet.Create());
+ 
++    private static void CheckApplicable(ITweak tweak)
++    {
++        var state = tweak.Detect();
++        if (state.Status is TweakStatus.NotApplicable or TweakStatus.Unknown)
++            throw new InvalidOperationException(state.Note ?? "This setting could not be verified on this PC.");
++    }
++
+     /// <summary>Saves a new benchmark and rebuilds the plan.</summary>
+     public void SetBench(BenchResult? bench)
+     {
+@@ -228,6 +235,7 @@ public IReadOnlyList<TweakResult> Apply(IEnumerable<ITweak> tweaks)
+                 {
+                     // Each RecordOriginal writes journal.json before it touches the system; a failed
+                     // WAL write throws here, so the tweak aborts without changing anything.
++                    CheckApplicable(t);
+                     t.Apply(ctx);
+                     Journal.MarkApplied(t.Info.Id);
+                     _lastErrors.Remove(t.Info.Id);
+@@ -346,6 +354,7 @@ public IReadOnlyList<TweakResult> Heal(IEnumerable<ITweak> tweaks, IProgress<str
+             {
+                 try
+                 {
++                    CheckApplicable(t);
+                     t.Apply(ctx);
+                     Journal.MarkApplied(t.Info.Id);
+                     _lastErrors.Remove(t.Info.Id);
+diff --git a/src/DpcTweaker.Core/Infra/JournalRestorer.cs b/src/DpcTweaker.Core/Infra/JournalRestorer.cs
+index e58e20534f10bcfffd0cd5b2be0c704f6996f257..1ec4da8fc2b51058f3968c854eefe24a19be43fe 100644
+--- a/src/DpcTweaker.Core/Infra/JournalRestorer.cs
++++ b/src/DpcTweaker.Core/Infra/JournalRestorer.cs
+@@ -203,7 +203,7 @@ public static string BuildUndoScript(Journal journal)
+         sb.AppendLine("# Undoes every change the app recorded. Run as administrator (also works in Safe Mode), then restart.");
+         sb.AppendLine("$ErrorActionPreference = 'Continue'");
+         sb.AppendLine("$p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())");
+-        sb.AppendLine("if (-not $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { Start-Process powershell.exe -Verb RunAs -ArgumentList \"-NoProfile -ExecutionPolicy Bypass -File `\"$PSCommandPath`\"\"; exit }");
++        sb.AppendLine("if (-not $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $scriptPath = $MyInvocation.MyCommand.Path; Start-Process powershell.exe -Verb RunAs -ArgumentList \"-NoProfile -ExecutionPolicy Bypass -File `\"$scriptPath`\"\"; exit }");
+         sb.AppendLine("function RegSet($path, $name, $type, $value) { if (-not (Test-Path -LiteralPath $path)) { New-Item -LiteralPath $path -Force | Out-Null }; New-ItemProperty -LiteralPath $path -Name $name -PropertyType $type -Value $value -Force | Out-Null; Write-Host \"restored $name\" }");
+         sb.AppendLine("function RegDel($path, $name) { Remove-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue; Write-Host \"removed $name\" }");
+         sb.AppendLine();
+diff --git a/src/DpcTweaker.Core/Infra/JournalTargetValidator.cs b/src/DpcTweaker.Core/Infra/JournalTargetValidator.cs
+index b154cd4ca14a9064c0565fbe54fe39db5b443fd5..d330c64de4ed3875a08384459488e41770a905ac 100644
+--- a/src/DpcTweaker.Core/Infra/JournalTargetValidator.cs
++++ b/src/DpcTweaker.Core/Infra/JournalTargetValidator.cs
+@@ -295,7 +295,7 @@ private static bool IsAllowedPowerTarget(string target)
+     private static bool IsDriveLetter(string target)
+     {
+         string trimmed = target.EndsWith('\\') ? target[..^1] : target;
+-        return trimmed.Length == 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':';
++        return trimmed.Length == 2 && (trimmed[0] is >= 'A' and <= 'Z' or >= 'a' and <= 'z') && trimmed[1] == ':';
+     }
+ 
+     // ------------------------------------------------------------------ shared rules
+diff --git a/src/DpcTweaker.Core/Infra/PowerShellBridge.cs b/src/DpcTweaker.Core/Infra/PowerShellBridge.cs
+index dc6110cdc73888d5e06d3f339cd77a265b59a4b7..b096c27e7b19a0f479dbf7825841284e22f9d321 100644
+--- a/src/DpcTweaker.Core/Infra/PowerShellBridge.cs
++++ b/src/DpcTweaker.Core/Infra/PowerShellBridge.cs
+@@ -4,7 +4,7 @@
+ namespace DpcTweaker.Core.Infra;
+ 
+ /// <summary>
+-/// Runs short Windows PowerShell 5.1 scripts for the parts of Windows that are
++/// Runs short Windows PowerShell scripts for the parts of Windows that are
+ /// only reachable through WMI/CIM (chassis, device power, VBS, WHEA). The script's
+ /// last output line must be one JSON value.
+ /// <para>
+@@ -25,14 +25,29 @@ public static class PowerShellBridge
+     public static string PowerShellExe =>
+         Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+ 
++    private const string JsonFunction = """
++        function ConvertTo-SgJson($value, [switch]$Classic) {
++            if (-not $Classic -and $PSVersionTable.PSVersion.Major -ge 3) {
++                [Console]::WriteLine((ConvertTo-Json -InputObject $value -Compress -Depth 4))
++                return
++            }
++            # Windows 7 ships PowerShell 2 and the .NET Framework 3.5 serializer, not ConvertTo-Json.
++            Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
++            $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
++            # PowerShell 2's ordinary output can wrap long service lists mid-JSON.
++            [Console]::WriteLine($serializer.Serialize($value))
++        }
++
++        """;
++
+     public static JsonElement RunJson(string script, int timeoutMs = 120_000)
+     {
+         string full =
+             "$ProgressPreference = 'SilentlyContinue'\n" +
+             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n" +
+-            script;
++            JsonFunction + "\n" + script;
+ 
+-        // A .ps1 needs a BOM for Windows PowerShell 5.1 to read it as UTF-8; without one a non-ASCII
++        // A .ps1 needs a BOM for Windows PowerShell to read it as UTF-8; without one a non-ASCII
+         // device name in the output round-trips as mojibake.
+         string path = Path.Combine(Path.GetTempPath(), "stutterguard-" + Guid.NewGuid().ToString("N") + ".ps1");
+         ProcessResult r;
+@@ -49,6 +64,7 @@ public static JsonElement RunJson(string script, int timeoutMs = 120_000)
+         }
+ 
+         if (r.TimedOut) throw new TimeoutException("PowerShell didn't finish in time.");
++        if (r.ExitCode != 0) throw new InvalidOperationException("PowerShell failed. " + r.Combined);
+ 
+         string? json = r.StdOut
+             .Split('\n')
+diff --git a/src/DpcTweaker.Core/Infra/RestorePoint.cs b/src/DpcTweaker.Core/Infra/RestorePoint.cs
+index cd0da9f5854ade319a4baaeb821c05136bcca31c..5d7097f4cd14fc4cff033d5bbbefeac91e2a5e9f 100644
+--- a/src/DpcTweaker.Core/Infra/RestorePoint.cs
++++ b/src/DpcTweaker.Core/Infra/RestorePoint.cs
+@@ -78,7 +78,7 @@ public static bool DisableProtection(string drive)
+         {
+             var r = PowerShellBridge.RunJson($$"""
+                 try { Disable-ComputerRestore -Drive {{PowerShellBridge.Quote(drive + "\\")}} -ErrorAction Stop; '{"ok":true}' }
+-                catch { [pscustomobject]@{ ok = $false; message = $_.Exception.Message } | ConvertTo-Json -Compress }
++                catch { ConvertTo-SgJson @{ ok = $false; message = $_.Exception.Message } }
+                 """, 120_000);
+             bool ok = r.Bool("ok") ?? false;
+             if (ok) Log.Info("System Protection turned back off on " + drive);
+@@ -108,7 +108,7 @@ private static RestorePointResult Attempt(string description, bool turnOn)
+             }
+             if ($null -eq $old) { Remove-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -ErrorAction SilentlyContinue }
+             else { Set-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -Type DWord -Value $old }
+-            [pscustomobject]@{ ok = $ok; message = $msg } | ConvertTo-Json -Compress
++            ConvertTo-SgJson @{ ok = $ok; message = $msg }
+             """;
+         try
+         {
+diff --git a/src/DpcTweaker.Core/Native/PowerApi.cs b/src/DpcTweaker.Core/Native/PowerApi.cs
+index 648bb1da092f877af4efae60eb84a538d6362d57..deb070c606ae94d2950360f04e36baadbfff861b 100644
+--- a/src/DpcTweaker.Core/Native/PowerApi.cs
++++ b/src/DpcTweaker.Core/Native/PowerApi.cs
+@@ -55,6 +55,9 @@ private static extern uint PowerWriteFriendlyName(IntPtr rootPowerKey, ref Guid
+     [DllImport("powrprof.dll")]
+     private static extern uint PowerDeterminePlatformRoleEx(uint version);
+ 
++    [DllImport("powrprof.dll")]
++    private static extern uint PowerDeterminePlatformRole();
++
+     [DllImport("kernel32.dll")]
+     private static extern IntPtr LocalFree(IntPtr hMem);
+ 
+@@ -137,7 +140,7 @@ public static Guid Duplicate(Guid source)
+     {
+         uint rc = PowerDuplicateScheme(IntPtr.Zero, ref source, out IntPtr p);
+         if (rc != ERROR_SUCCESS)
+-            throw new InvalidOperationException($"Windows refused to create the plan (error {rc}). Modern Standby laptops block extra plans.");
++            throw new InvalidOperationException($"Windows refused to duplicate power plan {source} (error {rc}).");
+         return TakeGuid(p);
+     }
+ 
+@@ -151,6 +154,6 @@ public static void Delete(Guid scheme)
+     public static int PlatformRole()
+     {
+         try { return (int)PowerDeterminePlatformRoleEx(2); }
+-        catch { return 0; }
++        catch (EntryPointNotFoundException) { return (int)PowerDeterminePlatformRole(); }
+     }
+ }
+diff --git a/src/DpcTweaker.Core/Tweaks/AmdGpu.cs b/src/DpcTweaker.Core/Tweaks/AmdGpu.cs
+index 508cff949d82007e458884e29855247d9206105b..d9db4ef97e92a77999991ff2973dc4a416fd2483 100644
+--- a/src/DpcTweaker.Core/Tweaks/AmdGpu.cs
++++ b/src/DpcTweaker.Core/Tweaks/AmdGpu.cs
+@@ -98,9 +98,9 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal)
+             string ver = gpu.DriverVersion ?? "?";
+ 
+             Func<string?> NotRead(string name) => () =>
+-                gpu.DriverKeyScan is { } scan && scan.TryGetValue(name, out bool found) && !found
+-                    ? $"Your driver ({driverName} {ver}) never reads {name}, so it would do nothing."
+-                    : null;
++                gpu.DriverKeyScan is { } scan && scan.TryGetValue(name, out bool found)
++                    ? found ? null : $"Your driver ({driverName} {ver}) never reads {name}, so it would do nothing."
++                    : profile.Windows.IsLegacy ? $"Could not verify {name} in this legacy AMD driver." : null;
+ 
+             foreach (var k in AmdGpuKeys.Keys)
+             {
+@@ -137,7 +137,8 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal)
+                 Risk = Risk.Low,
+                 NeedsReboot = true,
+                 DefaultSelected = !gpu.IsIntegrated,
+-            }, journal, gpu.ClassKeyPath, FamsKey, RegistryValueKind.DWord, null);
++            }, journal, gpu.ClassKeyPath, FamsKey, RegistryValueKind.DWord, null,
++                profile.Windows.IsLegacy ? NotRead(FamsKey) : null);
+ 
+             yield return new RegistryValueTweak(new TweakInfo
+             {
+@@ -153,7 +154,8 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal)
+                 Risk = Risk.Low,
+                 NeedsReboot = false,
+                 DefaultSelected = false,
+-            }, journal, gpu.ClassKeyPath, StutterModeKey, RegistryValueKind.DWord, StutterModeInstallerValue);
++            }, journal, gpu.ClassKeyPath, StutterModeKey, RegistryValueKind.DWord, StutterModeInstallerValue,
++                () => profile.Windows.IsLegacy ? "This installer value was measured only on a modern AMD driver." : null);
+         }
+     }
+ 
+diff --git a/src/DpcTweaker.Core/Tweaks/BootTasks.cs b/src/DpcTweaker.Core/Tweaks/BootTasks.cs
+index ba2897b227b382f8ea0cd0b560dbadcc260001a7..3bfae7e5bbb04c14d05cacac7b02a0009ea371fa 100644
+--- a/src/DpcTweaker.Core/Tweaks/BootTasks.cs
++++ b/src/DpcTweaker.Core/Tweaks/BootTasks.cs
+@@ -52,12 +52,16 @@ public sealed class DevicePowerTaskTweak : TweakBase
+     public const string TaskName = "Device power saving off";
+     public static string TaskPath => TaskSched.FullPath(TaskName);
+ 
+-    public DevicePowerTaskTweak(Journal journal) : base(new TweakInfo
++    private readonly WindowsInfo _windows;
++
++    public DevicePowerTaskTweak(Journal journal, WindowsInfo windows) : base(new TweakInfo
+     {
+         Id = "boot.device-power",
+         Module = "Boot tasks",
+         Title = "Device power saving off, at every boot",
+-        What = "Unticks \"Allow the computer to turn off this device to save power\" on every device (WMI MSPower_DeviceEnable) and sets PnPCapabilities = 24 on physical network adapters. A SYSTEM task re-applies it 30 s after every boot, because Windows re-ticks the box whenever a device is re-plugged or its driver reinstalls.",
++        What = "Unticks \"Allow the computer to turn off this device to save power\" for devices exposing the WMI switch. " +
++            (windows.IsLegacy ? "Legacy network driver registry values are left untouched. " : "Also sets PnPCapabilities = 24 on physical network adapters. ") +
++            "A SYSTEM task re-applies it 30 s after every boot.",
+         Why = "An idle device is usually put into a low-power state - D3hot for a PCI function, USB selective suspend for a port - and coming back to D0 is on the interrupt path: the device cannot signal or service work until Windows has powered it again. Turning those transitions off removes that step from the first interrupt after an idle period. Microsoft documents the device power states and the wake requirement; what the wake costs on a given PC is what the project's cold-wake probe measures, so this row claims the mechanism rather than a number.",
+         Cost = "A little idle power.",
+         CanBreak = "Nothing known. \"Allow this device to wake the computer\" is left as it is.",
+@@ -65,15 +69,19 @@ public DevicePowerTaskTweak(Journal journal) : base(new TweakInfo
+         CostClass = TweakCost.Small,
+         Risk = Risk.Low,
+     }, journal)
+-    { }
++    { _windows = windows; }
+ 
+     /// <summary>The user's own task for the same job, e.g. \NoDevicePowerSave running a script.</summary>
+     internal static readonly Regex Equivalent = new(@"MSPower_DeviceEnable|device.?power|power.?sav|PnPCapabilities", RegexOptions.IgnoreCase);
+ 
+     protected override Probe Read()
+     {
+-        var task = TaskSched.Query(TaskPath);
+         var devices = DevicePower.Query();
++        string? unavailable = DevicePower.NotApplicable(_windows, devices?.Total);
++        if (unavailable is not null) return new Probe(false, "unavailable", "task at boot", unavailable);
++        TaskSched.ListAll();
++        if (TaskSched.LastListError is { } error) return new Probe(false, "unavailable", "task at boot", error);
++        var task = TaskSched.Query(TaskPath);
+         string taskText = task.Exists ? $"task {task.State}{(task.LastRun is null ? "" : ", last run " + task.LastRun.Value.ToString("g", CultureInfo.CurrentCulture))}" : "no task";
+         string devText = devices is null ? "device count unknown" : $"{devices.Value.Allowed} of {devices.Value.Total} devices still allowed to power down";
+         bool devicesOff = devices is null || devices.Value.Allowed == 0;
+@@ -89,6 +97,7 @@ protected override Probe Read()
+ 
+     public override void Apply(TweakContext ctx)
+     {
++        DevicePower.CheckAvailable();
+         Installer.EnsureAppExe(ctx, Info.Id);
+         ctx.Backup.CopyFile(DevicePower.BackupCsv, "device-power-backup-before.csv");
+         ctx.Journal.RecordOriginal(Info.Id, "devicepower", "devices", true, null, null);
+@@ -115,8 +124,13 @@ public sealed class TimerTaskTweak : TweakBase
+     public const string TaskName = "Timer resolution";
+     public static string TaskPath => TaskSched.FullPath(TaskName);
+     private readonly Func<AppOptions> _options;
++    private readonly Func<bool> _hasFramework;
++    private const string FrameworkRequired = "DpcTimerRes needs .NET Framework 4.x (64-bit). The main app's bundled .NET 6 does not provide it.";
+ 
+-    public TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn) : base(new TweakInfo
++    public TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn)
++        : this(journal, options, defaultOn, HasFramework) { }
++
++    internal TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn, Func<bool> hasFramework) : base(new TweakInfo
+     {
+         Id = "boot.timer",
+         Module = "Boot tasks",
+@@ -124,7 +138,7 @@ public TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn)
+         What = "Installs DpcTimerRes.exe (the app's own 6.6 KB tool) and a logon task that starts it hidden, with no time limit and restart on failure. It asks Windows for the chosen resolution and tells Windows 11 not to drop that request just because it has no window.",
+         Why = "Mixed evidence. The desktop runs it; the keep-or-drop test (MK1 1% lows with it on vs off) is still open. LatencyMon showed the CCD1 spikes weren't caused by it.",
+         Cost = "Doubles timer interrupts on every core. On laptops it also stops the CPU resting on battery.",
+-        CanBreak = "Nothing known. Needs \"Global timer requests\" on to apply system-wide.",
++        CanBreak = FrameworkRequired + " Needs \"Global timer requests\" on Windows 11 for system-wide effect. That switch is not needed on Windows 7–8.1.",
+         Evidence = Evidence.Anecdotal,
+         CostClass = TweakCost.Small,
+         Risk = Risk.Low,
+@@ -132,6 +146,15 @@ public TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn)
+     }, journal)
+     {
+         _options = options;
++        _hasFramework = hasFramework;
++    }
++
++    private static bool HasFramework()
++    {
++        // Microsoft Learn: determine which .NET Framework versions are installed (NDP v4, 64-bit view).
++        const string key = @"HKLM\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\";
++        return RegistryOps.ReadDword(key + "Full", "Release") is >= 378389 ||
++            RegistryOps.ReadDword(key + "Full", "Install") == 1 || RegistryOps.ReadDword(key + "Client", "Install") == 1;
+     }
+ 
+     private string Args => _options().TimerResolution.ToString(CultureInfo.InvariantCulture);
+@@ -166,9 +189,13 @@ internal static bool ArgumentsMatch(string? xml, string expected)
+ 
+     protected override Probe Read()
+     {
++        if (!_hasFramework()) return new Probe(false, "unavailable", Args, FrameworkRequired);
++        var res = Kernel.TimerResolution();
++        if (res is null) return new Probe(false, "?", Args, "Windows did not report timer capabilities.");
++        TaskSched.ListAll();
++        if (TaskSched.LastListError is { } error) return new Probe(false, "unavailable", Args, error);
+         var task = TaskSched.Query(TaskPath);
+         bool running = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Paths.TimerExeName)).Length > 0;
+-        var res = Kernel.TimerResolution();
+         string live = res is null ? "?" : (res.Value.Current / 10000.0).ToString("0.000", CultureInfo.InvariantCulture) + " ms";
+         bool argsMatch = ArgumentsMatch(task.Xml, Args);
+         bool ok = task.Exists && task.Enabled && argsMatch && File.Exists(Paths.InstalledTimerExe);
+@@ -190,6 +217,7 @@ protected override Probe Read()
+ 
+     public override void Apply(TweakContext ctx)
+     {
++        if (!_hasFramework()) throw new InvalidOperationException(FrameworkRequired);
+         StopTool();
+         Installer.EnsureTimerExe(ctx, Info.Id);
+         bool existed = TaskSched.Query(TaskPath).Exists;
+@@ -221,7 +249,7 @@ public static class BootTasksModule
+ {
+     public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal, Func<AppOptions> options)
+     {
+-        yield return new DevicePowerTaskTweak(journal);
++        yield return new DevicePowerTaskTweak(journal, profile.Windows);
+ 
+         yield return new RegistryValueTweak(new TweakInfo
+         {
+@@ -239,7 +267,7 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal,
+             DefaultSelected = !profile.IsLaptop,
+         }, journal, @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel", "GlobalTimerResolutionRequests",
+             RegistryValueKind.DWord, 1,
+-            () => profile.Windows.SupportsGlobalTimer ? null : "Only Windows 11 and Server 2022+ have this switch; Windows 10 can't make timer requests global.");
++            () => profile.Windows.SupportsGlobalTimer ? null : "This switch only exists on Windows 11 and Server 2022+; it isn't needed on Windows 7–8.1.");
+ 
+         yield return new TimerTaskTweak(journal, options, defaultOn: !profile.IsLaptop);
+     }
+diff --git a/src/DpcTweaker.Core/Tweaks/Cleanup.cs b/src/DpcTweaker.Core/Tweaks/Cleanup.cs
+index 30b435fbc3da1db58d9ffc7ab5f0a5561af743f2..2ca01551f65ba8b2e2a8f0e2e3097f22875d2998 100644
+--- a/src/DpcTweaker.Core/Tweaks/Cleanup.cs
++++ b/src/DpcTweaker.Core/Tweaks/Cleanup.cs
+@@ -289,7 +289,8 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal,
+             bool exactMode = preset == CleanupPreset.WindowsDefault;
+             // "Windows default" only puts back Windows' own services (and anything the app changed itself):
+             // a third-party service's "default" is whatever the user chose when installing it.
+-            bool allowed = !exactMode || svc.IsWindowsBinary || touched;
++            // The catalog's default start types are from modern Windows, not legacy service defaults.
++            bool allowed = !exactMode || (!profile.Windows.IsLegacy && (svc.IsWindowsBinary || touched));
+             if (entry is not null && allowed && !entry.IsLocked && entry.Group != "peruser" &&
+                 svc.Start is not (StartType.Boot or StartType.System or StartType.Unknown))
+             {
+diff --git a/src/DpcTweaker.Core/Tweaks/DevicePower.cs b/src/DpcTweaker.Core/Tweaks/DevicePower.cs
+index 01237821bd79a283dc34b909dd5aa2d4ad0b5eab..61617a1a2535c5329ba67b4b05422a3c5fb3745b 100644
+--- a/src/DpcTweaker.Core/Tweaks/DevicePower.cs
++++ b/src/DpcTweaker.Core/Tweaks/DevicePower.cs
+@@ -1,6 +1,7 @@
+ namespace DpcTweaker.Core.Tweaks;
+ 
+ using DpcTweaker.Core.Infra;
++using DpcTweaker.Core.Detection;
+ 
+ /// <summary>
+ /// "Allow the computer to turn off this device to save power", for every device:
+@@ -14,28 +15,42 @@ public static class DevicePower
+ 
+     private static string Header => $"$dir = {PowerShellBridge.Quote(Paths.DevicePowerDir)}\n$backup = {PowerShellBridge.Quote(BackupCsv)}\n";
+ 
+-    public static string ApplyScript => Header + """
++    public static string ApplyScript => BuildApplyScript(Detector.ReadWindows());
++
++    internal static string BuildApplyScript(WindowsInfo windows) => Header +
++        (windows.IsLegacy ? "$legacy = $true\n" : "$legacy = $false\n") + """
+         $ErrorActionPreference = 'SilentlyContinue'
+         New-Item -ItemType Directory -Path $dir -Force | Out-Null
+         $changed = 0; $already = 0; $failed = 0; $bk = @()
+-        $wmi = @(Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable)
++        $wmi = @(Get-WmiObject -Namespace root\wmi -Class MSPower_DeviceEnable -ErrorAction $(if ($legacy) { 'Stop' } else { 'SilentlyContinue' }))
+         foreach ($d in $wmi) {
+             if ($d.Enable -eq $false) { $already++; continue }
+             try {
+-                Set-CimInstance -InputObject $d -Property @{ Enable = $false } -ErrorAction Stop
++                Set-WmiInstance -InputObject $d -Arguments @{ Enable = $false } -ErrorAction Stop | Out-Null
+                 $changed++
+-                $bk += [pscustomobject]@{ Kind = 'wmi'; Id = $d.InstanceName; Old = 'True' }
++                $bk += New-Object PSObject -Property @{ Kind = 'wmi'; Id = $d.InstanceName; Old = 'True' }
+             } catch { $failed++ }
+         }
+         $nicClass = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}'
+-        foreach ($nic in @(Get-NetAdapter -Physical)) {
+-            $key = Get-ChildItem $nicClass | Where-Object { (Get-ItemProperty $_.PSPath).NetCfgInstanceId -eq $nic.InterfaceGuid } | Select-Object -First 1
++        $guids = if ($legacy) {
++            # Legacy drivers do not agree on PnPCapabilities; only use their exposed WMI switch.
++            @()
++        } elseif (Get-Command Get-NetAdapter -ErrorAction SilentlyContinue) {
++            Get-NetAdapter -Physical | ForEach-Object { [string]$_.InterfaceGuid }
++        } else {
++            Get-WmiObject Win32_NetworkAdapter -Filter 'PhysicalAdapter = TRUE' | ForEach-Object { $_.GUID }
++        }
++        foreach ($guid in @($guids)) {
++            if (-not $guid) { continue }
++            $key = Get-ChildItem $nicClass | Where-Object { (Get-ItemProperty $_.PSPath).NetCfgInstanceId -eq $guid } | Select-Object -First 1
+             if ($key) {
+                 $old = (Get-ItemProperty $key.PSPath).PnPCapabilities
+                 if ($old -ne 24) {
+-                    Set-ItemProperty -Path $key.PSPath -Name PnPCapabilities -Type DWord -Value 24
+-                    $bk += [pscustomobject]@{ Kind = 'nic'; Id = $key.PSPath; Old = $(if ($null -eq $old) { '' } else { [string]$old }) }
+-                    $changed++
++                    try {
++                        Set-ItemProperty -Path $key.PSPath -Name PnPCapabilities -Type DWord -Value 24 -ErrorAction Stop
++                        $bk += New-Object PSObject -Property @{ Kind = 'nic'; Id = $key.PSPath; Old = $(if ($null -eq $old) { '' } else { [string]$old }) }
++                        $changed++
++                    } catch { $failed++ }
+                 } else { $already++ }
+             }
+         }
+@@ -45,11 +60,15 @@ public static class DevicePower
+             if (Test-Path $backup) { foreach ($r in @(Import-Csv $backup)) { $have["$($r.Kind)|$($r.Id)"] = $true } }
+             $new = @($bk | Where-Object { -not $have.ContainsKey("$($_.Kind)|$($_.Id)") })
+             if ($new.Count -gt 0) {
+-                if (Test-Path $backup) { $new | Export-Csv -Path $backup -NoTypeInformation -Encoding UTF8 -Append }
++                if (Test-Path $backup) {
++                    # Use the saved header order; Export-Csv -Append is not available in PowerShell 2.
++                    $fields = ((Get-Content $backup -TotalCount 1) -replace '"', '').Split(',')
++                    $new | Select-Object -Property $fields | ConvertTo-Csv -NoTypeInformation | Select-Object -Skip 1 | Add-Content -Path $backup -Encoding UTF8 -ErrorAction Stop
++                }
+                 else { $new | Export-Csv -Path $backup -NoTypeInformation -Encoding UTF8 }
+             }
+         }
+-        [pscustomobject]@{ changed = $changed; already = $already; failed = $failed; total = $wmi.Count } | ConvertTo-Json -Compress
++        ConvertTo-SgJson @{ changed = $changed; already = $already; failed = $failed; total = $wmi.Count }
+         """;
+ 
+     public static string RestoreScript => Header + """
+@@ -57,29 +76,42 @@ public static class DevicePower
+         $n = 0
+         if (Test-Path $backup) {
+             $rows = @(Import-Csv $backup | Sort-Object Kind, Id -Unique)
+-            $wmi = @(Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable)
++            $wmi = @(Get-WmiObject -Namespace root\wmi -Class MSPower_DeviceEnable)
+             foreach ($r in $rows) {
+                 if ($r.Kind -eq 'wmi') {
+                     $obj = $wmi | Where-Object { $_.InstanceName -eq $r.Id } | Select-Object -First 1
+-                    if ($obj) { Set-CimInstance -InputObject $obj -Property @{ Enable = $true }; $n++ }
++                    if ($obj) { Set-WmiInstance -InputObject $obj -Arguments @{ Enable = $true } -ErrorAction Stop | Out-Null; $n++ }
+                 } elseif ($r.Kind -eq 'nic') {
+-                    if ($r.Old -eq '') { Remove-ItemProperty -Path $r.Id -Name PnPCapabilities }
+-                    else { Set-ItemProperty -Path $r.Id -Name PnPCapabilities -Type DWord -Value ([int]$r.Old) }
++                    if ($r.Old -eq '') {
++                        if ($null -ne (Get-ItemProperty -LiteralPath $r.Id -Name PnPCapabilities).PnPCapabilities) {
++                            Remove-ItemProperty -LiteralPath $r.Id -Name PnPCapabilities -ErrorAction Stop
++                        }
++                    } else { Set-ItemProperty -LiteralPath $r.Id -Name PnPCapabilities -Type DWord -Value ([int]$r.Old) -ErrorAction Stop }
+                     $n++
+                 }
+             }
+             Remove-Item $backup -Force
+         }
+-        [pscustomobject]@{ restored = $n } | ConvertTo-Json -Compress
+         """;
+ 
+     private const string QueryScript = """
+-        $w = @(Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction SilentlyContinue)
+-        [pscustomobject]@{ total = $w.Count; allowed = @($w | Where-Object { $_.Enable -eq $true }).Count } | ConvertTo-Json -Compress
++        $w = @(Get-WmiObject -Namespace root\wmi -Class MSPower_DeviceEnable -ErrorAction Stop)
++        ConvertTo-SgJson @{ total = $w.Count; allowed = @($w | Where-Object { $_.Enable -eq $true }).Count }
+         """;
+ 
++    internal static string? NotApplicable(WindowsInfo windows, int? devices) => windows.IsLegacy && devices is not > 0
++        ? "No device on this Windows version exposes the WMI power switch, or WMI could not be read." : null;
++
++    internal static void CheckAvailable()
++    {
++        var windows = Detector.ReadWindows();
++        if (windows.IsLegacy && NotApplicable(windows, Query(force: true)?.Total) is { } reason)
++            throw new InvalidOperationException(reason);
++    }
++
+     public static (int Changed, int Already, int Failed, int Total) ApplyNow()
+     {
++        CheckAvailable();
+         var r = PowerShellBridge.RunJson(ApplyScript, 180_000);
+         var result = ((int)(r.Num("changed") ?? 0), (int)(r.Num("already") ?? 0), (int)(r.Num("failed") ?? 0), (int)(r.Num("total") ?? 0));
+         Log.Info($"Device power saving: {result.Item1} unticked, {result.Item2} already off, {result.Item3} failed, {result.Item4} devices with the box");
+@@ -88,7 +120,7 @@ public static (int Changed, int Already, int Failed, int Total) ApplyNow()
+ 
+     public static int RestoreFromBackup()
+     {
+-        var r = PowerShellBridge.RunJson(RestoreScript, 180_000);
++        var r = PowerShellBridge.RunJson(RestoreScript + "\nConvertTo-SgJson @{ restored = $n }", 180_000);
+         int n = (int)(r.Num("restored") ?? 0);
+         Log.Info($"Device power saving restored on {n} devices");
+         return n;
+diff --git a/src/DpcTweaker.Core/Tweaks/Interrupts.cs b/src/DpcTweaker.Core/Tweaks/Interrupts.cs
+index be90b063a50d5557020e48ca523475c5e36a9c16..4de8e7e8167e715b08a2675c59fa72aee72a9f7c 100644
+--- a/src/DpcTweaker.Core/Tweaks/Interrupts.cs
++++ b/src/DpcTweaker.Core/Tweaks/Interrupts.cs
+@@ -111,7 +111,7 @@ public sealed class RssTweak : TweakBase
+     /// <summary>Why nothing will be written, when the kept pin and an RSS range cannot both hold.</summary>
+     public string? SkipReason { get; private set; }
+ 
+-    public RssTweak(Assignment a, Journal journal) : base(new TweakInfo
++    public RssTweak(Assignment a, Journal journal, bool legacy = false) : base(new TweakInfo
+     {
+         Id = "rss." + (a.Device.NetCfgInstanceId ?? a.Device.InstanceId),
+         Module = AffinityTweak.ModuleName,
+@@ -158,6 +158,7 @@ public RssTweak(Assignment a, Journal journal) : base(new TweakInfo
+         _items.Add(("*RssBaseProcNumber", rss.BaseProcNumber.ToString(CultureInfo.InvariantCulture)));
+         _items.Add(("*MaxRssProcessors", rss.NumProcessors.ToString(CultureInfo.InvariantCulture)));
+         _items.Add(("*RssMaxProcNumber", rss.MaxProcNumber.ToString(CultureInfo.InvariantCulture)));
++        if (legacy) _items.Add(("*RssMaxProcGroup", "0")); // legacy placement is only offered for a single processor group
+         Info = Info with { What = DescribeWritten(d, wanted, rss, queues) };
+     }
+ 
+@@ -233,8 +234,9 @@ public sealed class MsiTweak : TweakBase
+ {
+     public const string GroupName = "MSI mode";
+     private readonly PciDevice _d;
++    private readonly bool _legacy;
+ 
+-    public MsiTweak(PciDevice d, Journal journal, bool safeClass, bool storage, bool allMode) : base(new TweakInfo
++    public MsiTweak(PciDevice d, Journal journal, bool safeClass, bool storage, bool allMode, bool legacy) : base(new TweakInfo
+     {
+         Id = "msi." + d.InstanceId,
+         Module = AffinityTweak.ModuleName,
+@@ -254,10 +256,11 @@ public MsiTweak(PciDevice d, Journal journal, bool safeClass, bool storage, bool
+         CostClass = safeClass ? TweakCost.Free : TweakCost.Small,
+         Risk = storage ? Risk.High : safeClass ? Risk.Low : Risk.Medium,
+         NeedsReboot = true,
+-        DefaultSelected = (safeClass || allMode) && !storage,
++        DefaultSelected = !legacy && (safeClass || allMode) && !storage,
+     }, journal)
+     {
+         _d = d;
++        _legacy = legacy;
+     }
+ 
+     public static bool IsSafeClass(PciDevice d) =>
+@@ -267,6 +270,9 @@ protected override Probe Read()
+     {
+         if (!_d.SupportsMsi) return new Probe(false, "line-based", "MSI", "The hardware doesn't support MSI.");
+         uint? v = RegistryOps.ReadDword(_d.MsiKey, "MSISupported");
++        if (_legacy && (v is null || CfgMgr.Locate(_d.InstanceId) is not uint dn
++            || (CfgMgr.Status(dn).Status & CfgMgr.DN_STARTED) == 0))
++            return new Probe(false, "unavailable", "MSI", "The running legacy driver does not expose a usable MSI setting.");
+         string cur = v == 1 ? "MSI (MSISupported 1)" : v is null ? "line-based (no MSISupported value)" : $"line-based (MSISupported {v})";
+         return new Probe(v == 1, cur, "MSI (MSISupported 1)");
+     }
+@@ -337,6 +343,11 @@ public override void Apply(TweakContext ctx)
+ 
+ public static class InterruptsModule
+ {
++    private static bool SupportsRssPlacement(SystemProfile profile, PciDevice device) =>
++        profile.Windows.SupportsRssRange && device.ClassKey is not null && device.RssCapable
++        && (!profile.Windows.IsLegacy || new[] { "*RssBaseProcNumber", "*MaxRssProcessors", "*RssMaxProcNumber", "*RssMaxProcGroup" }
++            .All(name => RegistryOps.KeyExists(device.ClassKey + @"\Ndi\params\" + name)));
++
+     /// <summary>Live read of an adapter's RSS keywords, for a revert-only leftover row.</summary>
+     private static Probe RssLeftoverProbe(PciDevice? d)
+     {
+@@ -354,14 +365,16 @@ private static Probe RssLeftoverProbe(PciDevice? d)
+     }
+     public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal, AppOptions options, AffinityPlan plan)
+     {
++        var rssAssignments = plan.Applicable
++            ? plan.Assignments.Where(a => a.Role == DeviceRole.Network && SupportsRssPlacement(profile, a.Device)).ToList()
++            : new List<Assignment>();
+         if (plan.Applicable)
+         {
+             foreach (var a in plan.Assignments)
+             {
+                 yield return new AffinityTweak(a, journal);
+-                if (a.Role == DeviceRole.Network && a.Device.ClassKey is not null && a.Device.RssCapable)
+-                    yield return new RssTweak(a, journal);
+             }
++            foreach (var a in rssAssignments) yield return new RssTweak(a, journal, profile.Windows.IsLegacy);
+         }
+ 
+         // Pins the app wrote earlier for devices that are no longer in the plan (disabled, failed, removed):
+@@ -388,11 +401,8 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal,
+         // RSS keywords the app wrote earlier, when this path no longer builds them (Balanced, or a CPU
+         // whose game cores depend on parking). Revert-only, and it covers a gap: the leftover loop above
+         // handled "irq." only, so an applied rss.* row vanished from the list with its value still live.
+-        var plannedRss = plan.Applicable
+-            ? plan.Assignments.Where(a => a.Role == DeviceRole.Network && a.Device.ClassKey is not null && a.Device.RssCapable)
+-                              .Select(a => "rss." + (a.Device.NetCfgInstanceId ?? a.Device.InstanceId))
+-                              .ToHashSet(StringComparer.OrdinalIgnoreCase)
+-            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++        var plannedRss = rssAssignments.Select(a => "rss." + (a.Device.NetCfgInstanceId ?? a.Device.InstanceId))
++                                       .ToHashSet(StringComparer.OrdinalIgnoreCase);
+         foreach (string id in journal.TweakIds().Where(i => i.StartsWith("rss.", StringComparison.OrdinalIgnoreCase) && !plannedRss.Contains(i)))
+         {
+             if (!Touched(id)) continue;
+@@ -403,7 +413,7 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal,
+             yield return new LeftoverTweak(
+                 LeftoverTweak.MakeInfo(id, AffinityTweak.ModuleName,
+                     $"{dev?.Name ?? suffix}: receive queues set earlier, no longer planned",
+-                    "The app set this adapter's RSS keywords earlier. This path does not place device interrupts, so the row is here to put the keywords back.",
++                    "The app set this adapter's RSS keywords earlier. This Windows version, driver or plan does not offer RSS placement now. Revert restores the old values.",
+                     group: AffinityTweak.GroupName, needsReboot: true),
+                 journal, () => RssLeftoverProbe(dev));
+         }
+@@ -411,14 +421,22 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal,
+         foreach (var d in profile.Devices.Where(d => d.SupportsMsi && (d.Started && d.Problem == 0 || Touched("msi." + d.InstanceId)))
+                      .OrderBy(d => MsiTweak.IsSafeClass(d) ? 0 : 1).ThenBy(d => d.Name))
+         {
+-            bool safe = MsiTweak.IsSafeClass(d);
++            bool safe = MsiTweak.IsSafeClass(d) && !profile.Windows.IsLegacy;
+             bool storage = d.Kind == PciKind.Storage;
+             string id = "msi." + d.InstanceId;
+-            bool alreadyMsi = RegistryOps.ReadDword(d.MsiKey, "MSISupported") == 1;
++            uint? msi = RegistryOps.ReadDword(d.MsiKey, "MSISupported");
++            bool alreadyMsi = msi == 1;
+             bool touched = Touched(id);
++            if (profile.Windows.IsLegacy && (msi is null || !d.Started || d.Problem != 0))
++            {
++                if (touched) yield return new LeftoverTweak(LeftoverTweak.MakeInfo(id, AffinityTweak.ModuleName,
++                    d.Name + ": MSI set earlier", "This legacy driver no longer exposes a usable MSI setting. Revert restores the recorded value.",
++                    group: MsiTweak.GroupName, needsReboot: true), journal, () => new Probe(true, "set earlier", "restore original"));
++                continue;
++            }
+             if (alreadyMsi && !touched) continue;            // nothing to do: the driver already uses MSI
+             if (!safe && options.Msi != MsiMode.All && !touched) continue;
+-            yield return new MsiTweak(d, journal, safe, storage, options.Msi == MsiMode.All);
++            yield return new MsiTweak(d, journal, safe, storage, options.Msi == MsiMode.All, profile.Windows.IsLegacy);
+         }
+     }
+ }
+diff --git a/src/DpcTweaker.Core/Tweaks/Network.cs b/src/DpcTweaker.Core/Tweaks/Network.cs
+index afd01fc02ded28c22418c4f9c448d2f83dea93f3..e54a1049b8e9913e66bdfd60d9d2a4261a4984ef 100644
+--- a/src/DpcTweaker.Core/Tweaks/Network.cs
++++ b/src/DpcTweaker.Core/Tweaks/Network.cs
+@@ -122,6 +122,9 @@ private string Text(string? value)
+ 
+     protected override Probe Read()
+     {
++        if (Info.NeedsReboot && (!RegistryOps.KeyExists(_nic.ClassKey + @"\Ndi\params\" + _keyword)
++            || CfgMgr.Locate(_nic.InstanceId) is not uint dn || (CfgMgr.Status(dn).Status & CfgMgr.DN_STARTED) == 0))
++            return new Probe(false, "unavailable", Text(_target), "The running adapter or its driver property was not found.");
+         string? cur = RegWrite.AsText(RegistryOps.Read(_nic.ClassKey, _keyword));
+         string current = cur is null ? $"driver default: {Text(_param?.Default)}" : Text(cur);
+         bool ok = (cur ?? _param?.Default) == _target;
+@@ -137,9 +140,11 @@ public override void Apply(TweakContext ctx)
+     /// <summary>The driver reads its properties when it starts: restart the adapter once (2-5 s offline).</summary>
+     public void Finish()
+     {
++        if (Info.NeedsReboot) return;
+         if (_nic.NetCfgInstanceId is null) throw new InvalidOperationException("Restart the adapter or Windows to use the new values.");
+         string script = $$"""
+-            $a = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceGuid -eq {{PowerShellBridge.Quote(_nic.NetCfgInstanceId)}} } | Select-Object -First 1
++            if (-not (Get-Command Restart-NetAdapter -ErrorAction SilentlyContinue)) { '{"ok":false}'; return }
++            $a = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { [string]$_.InterfaceGuid -eq {{PowerShellBridge.Quote(_nic.NetCfgInstanceId)}} } | Select-Object -First 1
+             if ($a) { Restart-NetAdapter -InputObject $a -Confirm:$false -ErrorAction Stop; '{"ok":true}' } else { '{"ok":false}' }
+             """;
+         var r = PowerShellBridge.RunJson(script, 60_000);
+@@ -211,6 +216,7 @@ public static class NetworkModule
+ 
+     public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal)
+     {
++        bool legacy = profile.Windows.IsLegacy;
+         foreach (var nic in profile.NetAdapters.Where(n => !n.IsWifi))
+         {
+             string group = nic.Name + (nic.Connected == true ? " (connected)" : nic.Connected == false ? " (not connected)" : "");
+@@ -221,7 +227,7 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal)
+                 {
+                     string? target;
+                     if (rule.HiddenOnly)
+-                        target = nic.HiddenValues.Contains(kw) ? "0" : null;
++                        target = !legacy && nic.HiddenValues.Contains(kw) ? "0" : null;
+                     else
+                         target = nic.Param(kw) is { } p ? OffValue(p) : null;
+                     if (target is null) continue;
+@@ -235,16 +241,18 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal)
+                         What = rule.What + $" Registry keyword {kw}.",
+                         Why = rule.Why,
+                         Cost = rule.Cost,
+-                        CanBreak = rule.CanBreak + " Applying restarts the adapter once (2-5 s offline).",
++                        CanBreak = rule.CanBreak + (legacy ? " Restart Windows to load the new driver settings." : " Applying restarts the adapter once (2-5 s offline)."),
+                         Evidence = rule.Evidence,
+                         CostClass = rule.CostClass,
+                         Risk = rule.Risk,
++                        NeedsReboot = legacy,
+                         DefaultSelected = profile.IsLaptop ? rule.OnForLaptop : rule.OnForDesktop,
+                     }, journal, nic, kw, target);
+                     break;
+                 }
+             }
+ 
++            if (legacy) continue;
+             // Anything else that looks like power saving: shown, never ticked.
+             foreach (var p in nic.Params.Where(p => !handled.Contains(p.Keyword) && LooksLikePower.IsMatch(p.Description + " " + p.Keyword)))
+             {
+diff --git a/src/DpcTweaker.Core/Tweaks/Options.cs b/src/DpcTweaker.Core/Tweaks/Options.cs
+index d788de8f9b36ec5974200dbdb5a5992453c18a94..f601be62017b40cb9907fc0c6065197f3f0f5388 100644
+--- a/src/DpcTweaker.Core/Tweaks/Options.cs
++++ b/src/DpcTweaker.Core/Tweaks/Options.cs
+@@ -192,7 +192,7 @@ public static AppOptions DefaultsFor(SystemProfile p)
+         if (p.IsLaptop) o.Cleanup = DpcTweaker.Core.Catalog.CleanupPreset.Laptop;
+         if (p.IsLaptop)
+         {
+-            o.PlanTarget = PlanTargetKind.CurrentActive;
++            o.PlanTarget = p.Windows.IsLegacy ? PlanTargetKind.TunedUltimate : PlanTargetKind.CurrentActive;
+             o.PowerProfile = PowerProfileKind.Full;
+         }
+         else if (p.ParkingDependentCpu && !p.Software.ProcessLasso)
+diff --git a/src/DpcTweaker.Core/Tweaks/Power.cs b/src/DpcTweaker.Core/Tweaks/Power.cs
+index 2327e2fd3c8a4d2662ba104149827dcc1f22622b..12c9dd2cd62f33cc9ba773e28badf0f03e940fa8 100644
+--- a/src/DpcTweaker.Core/Tweaks/Power.cs
++++ b/src/DpcTweaker.Core/Tweaks/Power.cs
+@@ -216,14 +216,25 @@ public sealed class PowerPlanTarget
+ 
+     private readonly Journal _journal;
+     private readonly Func<AppOptions> _options;
++    private readonly WindowsInfo _windows;
+ 
+-    public PowerPlanTarget(Journal journal, Func<AppOptions> options)
++    public PowerPlanTarget(Journal journal, Func<AppOptions> options, WindowsInfo windows)
+     {
+         _journal = journal;
+         _options = options;
++        _windows = windows;
+     }
+ 
+     public PlanTargetKind Kind => _options().PlanTarget;
++    private string PlanName => _windows.SupportsUltimatePlan ? TunedPlanName : "Stutter Guard - Performance";
++
++    internal static Guid? SelectTemplate(WindowsInfo windows, IReadOnlyCollection<Guid> schemes) =>
++        windows.SupportsUltimatePlan ? PowerApi.UltimateTemplate
++        : schemes.Contains(PowerApi.HighPerformance) ? PowerApi.HighPerformance
++        : schemes.Contains(PowerApi.Balanced) ? PowerApi.Balanced : null;
++
++    public Guid? Template() => Kind != PlanTargetKind.TunedUltimate ? null
++        : SelectTemplate(_windows, _windows.SupportsUltimatePlan ? Array.Empty<Guid>() : PowerApi.EnumerateSchemes());
+ 
+     public Guid? Resolve()
+     {
+@@ -235,6 +246,7 @@ public PowerPlanTarget(Journal journal, Func<AppOptions> options)
+                 return PowerApi.GetActive();
+             default:
+                 if (Guid.TryParse(_journal.GetState(StateKey), out var known) && PowerApi.Exists(known)) return known;
++                if (!_windows.SupportsUltimatePlan) return null;
+                 foreach (var g in PowerApi.EnumerateSchemes())
+                 {
+                     string name = PowerApi.GetName(g);
+@@ -248,7 +260,7 @@ public string Describe()
+     {
+         var g = Resolve();
+         if (g is null)
+-            return Kind == PlanTargetKind.TunedUltimate ? TunedPlanName + " (created on first apply)" : "(not found)";
++            return Template() is { } source ? PlanName + " (copy of " + PowerApi.GetName(source) + " on first apply)" : "(not found)";
+         return PowerApi.GetName(g.Value) + " {" + g + "}";
+     }
+ 
+@@ -261,11 +273,11 @@ public Guid Ensure(TweakContext ctx, string tweakId)
+     {
+         var existing = Resolve();
+         if (existing is not null) return existing.Value;
+-        if (Kind != PlanTargetKind.TunedUltimate) throw new InvalidOperationException("The target power plan doesn't exist.");
+-
+-        var g = PowerApi.Duplicate(PowerApi.UltimateTemplate);
+-        try { PowerApi.SetName(g, TunedPlanName); } catch (Exception ex) { Log.Warn("Rename failed: " + ex.Message); }
+-        ctx.Journal.RecordOriginal(tweakId, "plan-created", g.ToString(), false, null, null);
++        var source = Template() ?? throw new InvalidOperationException("No compatible power plan or template was found.");
++        var g = PowerApi.Duplicate(source);
++        try { ctx.Journal.RecordOriginal(tweakId, "plan-created", g.ToString(), false, null, null); }
++        catch { PowerApi.Delete(g); throw; }
++        try { PowerApi.SetName(g, PlanName); } catch (Exception ex) { Log.Warn("Rename failed: " + ex.Message); }
+         _journal.SetState(StateKey, g.ToString());
+         _journal.Save();
+         Log.Info("Created power plan " + g + " (owned by " + tweakId + ")");
+@@ -293,36 +305,45 @@ protected override Probe Read()
+         uint want = _def.Target(o);
+         string planned = _def.Format(want) + (o.ApplyOnBattery ? " (plugged in and battery)" : " (plugged in)");
+         var plan = _target.Resolve();
+-        if (plan is null) return new Probe(false, "(plan not created yet)", planned);
++        if (plan is null)
++        {
++            var source = _target.Template();
++            if (source is null) return new Probe(false, "(no plan)", planned, "No compatible power plan or template was found.");
++            // Ultimate can be a hidden template that Windows only exposes after duplication.
++            if (source != PowerApi.UltimateTemplate && !CanRead(source.Value, o.ApplyOnBattery))
++                return new Probe(false, "(not on this plan)", planned, "The source plan doesn't expose this setting.");
++            return new Probe(false, "(plan not created yet)", planned);
++        }
+ 
+         uint? ac = PowerApi.ReadAc(plan.Value, _def.Sub, _def.Setting);
+         if (ac is null) return new Probe(false, "(not on this PC)", planned, "This power setting doesn't exist on this PC.");
+         if (!o.ApplyOnBattery) return new Probe(ac == want, _def.Format(ac.Value), planned);
+ 
+         uint? dc = PowerApi.ReadDc(plan.Value, _def.Sub, _def.Setting);
++        if (dc is null) return new Probe(false, _def.Format(ac.Value), planned, "The plan doesn't expose the battery setting.");
+         return new Probe(ac == want && dc == want,
+-            $"{_def.Format(ac.Value)} plugged in, {(dc is null ? "?" : _def.Format(dc.Value))} on battery", planned);
++            $"{_def.Format(ac.Value)} plugged in, {_def.Format(dc.Value)} on battery", planned);
+     }
+ 
++    private bool CanRead(Guid plan, bool battery) => PowerApi.ReadAc(plan, _def.Sub, _def.Setting) is not null
++        && (!battery || PowerApi.ReadDc(plan, _def.Sub, _def.Setting) is not null);
++
+     public override void Apply(TweakContext ctx)
+     {
+         var o = _options();
+         uint want = _def.Target(o);
++        if (Read().NotApplicableReason is { } reason) throw new InvalidOperationException(reason);
+         Guid plan = _target.Ensure(ctx, PowerModule.PlanActiveId);
+-        ctx.Backup.ExportPlanOnce(plan);
+-
+         uint? ac = PowerApi.ReadAc(plan, _def.Sub, _def.Setting);
+-        if (ac is not null)
+-            ctx.Journal.RecordOriginal(Info.Id, "power", JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, false), true, null, ac.Value.ToString(CultureInfo.InvariantCulture));
++        uint? dc = o.ApplyOnBattery ? PowerApi.ReadDc(plan, _def.Sub, _def.Setting) : null;
++        if (ac is null || (o.ApplyOnBattery && dc is null))
++            throw new InvalidOperationException("The target plan doesn't expose this setting; no value was written.");
++        ctx.Backup.ExportPlanOnce(plan);
++        ctx.Journal.RecordOriginal(Info.Id, "power", JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, false), true, null, ac.Value.ToString(CultureInfo.InvariantCulture));
++        if (dc is not null)
++            ctx.Journal.RecordOriginal(Info.Id, "power", JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, true), true, null, dc.Value.ToString(CultureInfo.InvariantCulture));
+         PowerApi.WriteAc(plan, _def.Sub, _def.Setting, want);
+-
+-        if (o.ApplyOnBattery)
+-        {
+-            uint? dc = PowerApi.ReadDc(plan, _def.Sub, _def.Setting);
+-            if (dc is not null)
+-                ctx.Journal.RecordOriginal(Info.Id, "power", JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, true), true, null, dc.Value.ToString(CultureInfo.InvariantCulture));
+-            PowerApi.WriteDc(plan, _def.Sub, _def.Setting, want);
+-        }
++        if (dc is not null) PowerApi.WriteDc(plan, _def.Sub, _def.Setting, want);
+ 
+         if (PowerApi.GetActive() == plan) PowerApi.SetActive(plan);
+ 
+@@ -368,16 +389,17 @@ protected override Probe Read()
+         var active = PowerApi.GetActive();
+         string current = active is null ? "?" : PowerApi.GetName(active.Value);
+         var plan = _target.Resolve();
++        if (active is null || (plan is null && _target.Template() is null))
++            return new Probe(false, current, "(no plan)", "No compatible power plan or active plan could be read.");
+         if (plan is null) return new Probe(false, current, _target.Describe());
+         return new Probe(active == plan, current, PowerApi.GetName(plan.Value));
+     }
+ 
+     public override void Apply(TweakContext ctx)
+     {
++        var active = PowerApi.GetActive() ?? throw new InvalidOperationException("The active power plan could not be read.");
+         Guid plan = _target.Ensure(ctx, PowerModule.PlanActiveId);
+-        var active = PowerApi.GetActive();
+-        if (active is not null)
+-            ctx.Journal.RecordOriginal(Info.Id, "power-active", "active", true, null, active.Value.ToString());
++        ctx.Journal.RecordOriginal(Info.Id, "power-active", "active", true, null, active.ToString());
+         PowerApi.SetActive(plan);
+         Log.Info("Active power plan -> " + plan);
+     }
+@@ -422,7 +444,7 @@ private static bool PlanExposes(PowerPlanTarget target, PowerSettingDef d)
+ 
+     public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal, Func<AppOptions> options)
+     {
+-        var target = new PowerPlanTarget(journal, options);
++        var target = new PowerPlanTarget(journal, options, profile.Windows);
+         var plannedPower = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+ 
+ 
+@@ -436,7 +458,9 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal,
+             Module = "Power",
+             Group = "Plan",
+             Title = "Use the tuned plan",
+-            What = "Makes the chosen plan the active one. On the Ultimate path the app makes its own copy of Ultimate Performance (or tunes an existing Ultimate plan).",
++            What = profile.Windows.SupportsUltimatePlan
++                ? "Makes the chosen plan active. The tuned path uses Ultimate Performance."
++                : "Makes the chosen plan active. The tuned path copies High Performance (or Balanced if High Performance is absent).",
+             Why = "Every setting below lives in that plan. Which plan is chosen decides how a game gets onto the right cores.",
+             Cost = "On the Ultimate path it commits you to the manual-affinity architecture: Windows stops parking cores, so it also stops moving a game between CCDs or between P-cores and E-cores, and placement becomes yours (Process Lasso, or the Interrupts screen). The Balanced path is the other trade: parking stays, so Windows and the vendor driver keep placing the game, but none of the CPU settings below can be applied.",
+             Evidence = Evidence.Measured,
+@@ -460,6 +484,9 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal,
+             // mutates a plan the app does not own and does not intend to tune on that path.
+             if (d.Sub == PowerSettings.Proc && o.PlanTarget == PlanTargetKind.Balanced) continue;
+             if (d.DesktopOnly && profile.IsLaptop) continue;
++            if (profile.Windows.IsLegacy && (d.ClassOne || d.AmdOverlay || d.Key is "cpu.epp" or "cpu.epp-latency" or "cpu.interrupt-steering" or "cpu.check-interval"
++                    || d.Key.StartsWith("disk.nvme-", StringComparison.Ordinal))) continue;
++            if (!profile.Windows.SupportsUsb3LinkPower && d.Key == "usb.link-power") continue;
+             // A class-1 row on a CPU with no class 1 would be a switch the platform has no use for.
+             if (d.ClassOne && !hasEfficiencyClasses) continue;
+             // The vendor overlay is only offered where the plan really carries it. The vendor test comes
+@@ -498,7 +525,8 @@ public static IEnumerable<ITweak> Build(SystemProfile profile, Journal journal,
+             Risk = Risk.Low,
+             NeedsReboot = true,
+         }, journal, @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled",
+-            Microsoft.Win32.RegistryValueKind.DWord, 0);
++            Microsoft.Win32.RegistryValueKind.DWord, 0,
++            () => profile.Windows.SupportsFastStartup ? null : "Fast Startup was introduced in Windows 8.");
+ 
+         plannedPower.Add("power.fast-startup");
+ 
+diff --git a/src/DpcTweaker.UI/DpcTweaker.UI.csproj b/src/DpcTweaker.UI/DpcTweaker.UI.csproj
+index c6946c561865351e6cd8bbb8118e388571f3cb59..d26a2618316b567a51cd73996a2c1f2781885e50 100644
+--- a/src/DpcTweaker.UI/DpcTweaker.UI.csproj
++++ b/src/DpcTweaker.UI/DpcTweaker.UI.csproj
+@@ -1,17 +1,17 @@
+ <Project Sdk="Microsoft.NET.Sdk">
+ 
+-  <!-- View models: plain net10.0 (INotifyPropertyChanged + ICommand), so they build and test without WPF. -->
++  <!-- View models: plain net6.0 (INotifyPropertyChanged + ICommand), so they build and test without WPF. -->
+   <PropertyGroup>
+-    <TargetFramework>net10.0</TargetFramework>
++    <TargetFramework>net6.0</TargetFramework>
+     <Nullable>enable</Nullable>
+     <ImplicitUsings>enable</ImplicitUsings>
+-    <LangVersion>latest</LangVersion>
+     <RootNamespace>DpcTweaker.UI</RootNamespace>
+     <AssemblyName>DpcTweaker.UI</AssemblyName>
+     <NoWarn>CA1416</NoWarn>
+   </PropertyGroup>
+ 
+   <ItemGroup>
++    <Compile Include="..\RequiredMembers.cs" Link="RequiredMembers.cs" />
+     <ProjectReference Include="..\DpcTweaker.Core\DpcTweaker.Core.csproj" />
+   </ItemGroup>
+ 
+diff --git a/src/DpcTweaker.UI/MainViewModel.cs b/src/DpcTweaker.UI/MainViewModel.cs
+index e2dc1298d11fbd42ed4e2ba9e7221f8757caf71b..69ff61f067d8ec6dcfc31c2f6118c2b18ca33dc4 100644
+--- a/src/DpcTweaker.UI/MainViewModel.cs
++++ b/src/DpcTweaker.UI/MainViewModel.cs
+@@ -252,7 +252,7 @@ public void ReloadPages(bool carryTicks = true)
+         }
+         if (Power.OptionsPanel is PowerOptionsViewModel pov)
+         {
+-            var target = new Core.Tweaks.PowerPlanTarget(e.Journal, () => e.Options);
++            var target = new Core.Tweaks.PowerPlanTarget(e.Journal, () => e.Options, e.Profile.Windows);
+             pov.PlanDescription = "Target plan: " + target.Describe();
+         }
+         OnPropertyChanged(nameof(Pages));
+diff --git a/src/DpcTweaker.UI/Pages.cs b/src/DpcTweaker.UI/Pages.cs
+index 1e5e0fa2cbbb7f5dd194dce026348d91f32c3dc2..823771da3183bf5948bcb97e87b039e0c2561187 100644
+--- a/src/DpcTweaker.UI/Pages.cs
++++ b/src/DpcTweaker.UI/Pages.cs
+@@ -1152,6 +1152,7 @@ private async Task ApplySelectedAsync()
+                       (failed.Count > 0 ? " Failed: " + string.Join("; ", failed.Select(f => $"{f.Tweak.Info.Title}: {f.Error}")) : "") +
+                       (engine.LastFinishErrors.Count > 0 ? " " + string.Join(" ", engine.LastFinishErrors) : "");
+             if (engine.LastFinishErrors.Count > 0) _main.ForceRestartNeeded();
++            if (results.Any(r => r.Ok && r.Tweak.Info.NeedsReboot)) _main.ForceRestartNeeded();
+         }
+         finally
+         {
+@@ -1238,7 +1239,8 @@ public PowerOptionsViewModel(MainViewModel main, AppOptions o, SystemProfile p)
+         Targets = new()
+         {
+             new(PlanTargetKind.TunedUltimate, "I manage core placement myself",
+-                "Uses the app's own copy of Ultimate Performance, with Windows core parking off so Windows cannot move a game between CCDs. " +
++                (p.Windows.SupportsUltimatePlan ? "Uses Ultimate Performance. " : "Uses a copy of High Performance, or Balanced if unavailable. ") +
++                "The tuned settings request that Windows keep cores unparked. " +
+                 "Games are held on the game cores by your own rules, so pair this with Process Lasso: without it, background work is free to sit on the interrupt CPUs. " +
+                 "Costs more idle power and heat than letting Windows decide."),
+             new(PlanTargetKind.Balanced, "Let Windows place games",
+diff --git a/src/RequiredMembers.cs b/src/RequiredMembers.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..98eedf34bb3f6c5dfdbe36227ce3a4fe9fc62c99
+--- /dev/null
++++ b/src/RequiredMembers.cs
+@@ -0,0 +1,20 @@
++// Metadata emitted by the C# 11 compiler for required members; .NET 6 predates these types.
++namespace System.Runtime.CompilerServices
++{
++    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Field | AttributeTargets.Property)]
++    internal sealed class RequiredMemberAttribute : Attribute { }
++
++    [AttributeUsage(AttributeTargets.All, AllowMultiple = true)]
++    internal sealed class CompilerFeatureRequiredAttribute : Attribute
++    {
++        public CompilerFeatureRequiredAttribute(string featureName) => FeatureName = featureName;
++        public string FeatureName { get; }
++        public bool IsOptional { get; init; }
++    }
++}
++
++namespace System.Diagnostics.CodeAnalysis
++{
++    [AttributeUsage(AttributeTargets.Constructor)]
++    internal sealed class SetsRequiredMembersAttribute : Attribute { }
++}
+\ No newline at end of file
+diff --git a/tests/DpcTweaker.SelfTest/DpcTweaker.SelfTest.csproj b/tests/DpcTweaker.SelfTest/DpcTweaker.SelfTest.csproj
+index dcc2ab4659833cb9c93698d37ca306acc4d8b3a9..bdc83a5f4bbf792735c677042169875e34b3eed7 100644
+--- a/tests/DpcTweaker.SelfTest/DpcTweaker.SelfTest.csproj
++++ b/tests/DpcTweaker.SelfTest/DpcTweaker.SelfTest.csproj
+@@ -3,7 +3,7 @@
+   <!-- Dependency-free self tests for the pure logic. Run it with: dotnet run, from this folder. -->
+   <PropertyGroup>
+     <OutputType>Exe</OutputType>
+-    <TargetFramework>net10.0</TargetFramework>
++    <TargetFramework>net6.0</TargetFramework>
+     <Nullable>enable</Nullable>
+     <ImplicitUsings>enable</ImplicitUsings>
+     <NoWarn>CA1416</NoWarn>
+@@ -11,7 +11,7 @@
+ 
+   <ItemGroup>
+     <ProjectReference Include="..\..\src\DpcTweaker.Core\DpcTweaker.Core.csproj" />
+-    <!-- The view models are plain net10.0 on purpose, so the scope and visibility rules can be
++    <!-- The view models are plain net6.0 on purpose, so the scope and visibility rules can be
+          asserted here instead of only in a running window. -->
+     <ProjectReference Include="..\..\src\DpcTweaker.UI\DpcTweaker.UI.csproj" />
+   </ItemGroup>
+diff --git a/tests/DpcTweaker.SelfTest/Program.cs b/tests/DpcTweaker.SelfTest/Program.cs
+index a1beb76c3a0edfddac08bed7d12c6de290e64756..3c13f5357f04780b0226be5c8c8238d002f3d354 100644
+--- a/tests/DpcTweaker.SelfTest/Program.cs
++++ b/tests/DpcTweaker.SelfTest/Program.cs
+@@ -1139,7 +1139,7 @@ List<string> Ids(HardwareFacts hw, CleanupPreset preset) =>
+     Check("preview shows the destination", pv.Contains("discord.com/api/webhooks"));
+     Check("preview shows the message text", pv.Contains("a message"));
+     Check("preview lists the report attachment with its size", pv.Contains("scan-report.txt") && pv.Contains("bytes"));
+-    Check("preview lists the log attachment", pv.Contains("stutterguard.log") && pv.Contains("2,048 bytes"));
++    Check("preview lists the log attachment", pv.Contains("stutterguard.log") && pv.Contains($"{2048:N0} bytes"));
+     Check("preview shows the report verbatim", pv.Contains("SCAN REPORT BODY"));
+     Check("preview states what is NOT sent", pv.Contains("NOT SENT") && pv.Contains("IP address"));
+     Check("preview never leaks a webhook token", !pv.Contains("/123/") || pv.Contains("…"));
+@@ -4659,7 +4659,7 @@ static CpuRates Rate(int cpu, double dpcPct, double isrPct = 0.1, double dpcPerS
+     Check("DPC on a reserved core is detected", hotFinding is not null, string.Join(" | ", hot.Select(x => x.Title)));
+     Check("the reserved-core finding is High", hotFinding?.Severity == TriageSeverity.High);
+     Check("the reserved-core finding says affinity CAN help", hotFinding is { AffinityCanFix: true });
+-    Check("it names the offending CPU and its share", hotFinding is not null && hotFinding.Title.Contains("CPU 2") && hotFinding.Title.Contains("4.10"), hotFinding?.Title ?? "");
++    Check("it names the offending CPU and its share", hotFinding is not null && hotFinding.Title.Contains("CPU 2") && hotFinding.Title.Contains($"{4.10:0.00}"), hotFinding?.Title ?? "");
+     Check("only the hot core is listed", hotFinding is not null && !hotFinding.Title.Contains("CPU 0"), hotFinding?.Title ?? "");
+ 
+     // ---- below the threshold: silence ----
+@@ -5078,6 +5078,12 @@ static CpuRates Rate(int cpu, double dpcPct, double isrPct = 0.1, double dpcPerS
+         var d = new FakeFinisherTweak(j, "t.fin.d", "nic-1");
+         engine.Apply(new[] { d });
+         Check("apply and heal run the same follow-up", d.FinishCount == 1, d.FinishCount.ToString());
++
++        var blocked = new FakeDriftTweak(j, "t.blocked", "unused") { BlockedReason = "Unsupported on this OS" };
++        Check("apply rejects an incompatible tweak", engine.Apply(new[] { blocked }).Single().Error == blocked.BlockedReason);
++        Check("heal also rejects an incompatible tweak", engine.Heal(new[] { blocked }).Single().Error == blocked.BlockedReason);
++        Check("neither path writes or marks the blocked tweak", blocked.ApplyCount == 0 &&
++            !j.IsApplied(blocked.Info.Id) && j.OriginalsFor(blocked.Info.Id).Count == 0);
+     }
+     finally
+     {
+@@ -5495,6 +5501,12 @@ static CpuRates Rate(int cpu, double dpcPct, double isrPct = 0.1, double dpcPerS
+     catch (Exception ex) { uniDetail = ex.Message; }
+     Check("a non-ASCII value round-trips (the .ps1 is written with a BOM)", okUnicode, uniDetail);
+ 
++    var legacyJson = PowerShellBridge.RunJson("ConvertTo-SgJson @{ rows = @(@{ n = 'Caf\u00e9'; enabled = $true }); absent = $null; long = ('a\\b' * 4096) } -Classic");
++    var legacyRow = legacyJson.Arr("rows").Single();
++    Check("PowerShell 2 serializer preserves arrays, Unicode, booleans, nulls and long lines",
++        legacyRow.Str("n") == "Caf\u00e9" && legacyRow.Bool("enabled") == true && legacyJson.Str("absent") is null
++        && legacyJson.Str("long")?.Length == 3 * 4096);
++
+     // No temp scripts may be left behind, on success or on failure.
+     var leftover = Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1");
+     Check("no temporary script is left in the temp folder", leftover.Length == 0, string.Join(", ", leftover));
+@@ -5503,6 +5515,57 @@ static CpuRates Rate(int cpu, double dpcPct, double isrPct = 0.1, double dpcPerS
+     Check("a failing script leaves no temporary file either",
+         Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1").Length == 0);
+ }
++Console.WriteLine("Windows compatibility policy: legacy builds and modern controls");
++{
++    foreach (var (build, legacy, win8, ultimate, global) in new[]
++    {
++        (7601, true, false, false, false), (9200, true, true, false, false), (9600, true, true, false, false),
++        (10240, false, true, false, false), (17134, false, true, true, false), (19045, false, true, true, false),
++        (20348, false, true, true, true), (26100, false, true, true, true),
++    })
++    {
++        var windows = new WindowsInfo("fixture", "", build, 0, "");
++        Check($"build {build}: capabilities depend on the build, not the product name",
++            windows.IsLegacy == legacy && windows.SupportsFastStartup == win8 && windows.SupportsUsb3LinkPower == win8 &&
++            windows.SupportsRssRange == win8 && windows.SupportsUltimatePlan == ultimate && windows.SupportsGlobalTimer == global);
++        Check($"build {build}: choose a usable plan source", PowerPlanTarget.SelectTemplate(windows,
++            new[] { PowerApi.Balanced, PowerApi.HighPerformance }) == (ultimate ? PowerApi.UltimateTemplate : PowerApi.HighPerformance));
++        var profile = new SystemProfile
++        {
++            Windows = windows, CpuName = "Test", CpuVendor = "Intel", Cpu = Topo(new[] { (new[] { 0 }, (byte)0) }, Array.Empty<(ulong, uint)>()),
++            FormFactor = FormFactor.Desktop, FormFactorEvidence = "", Gpus = Array.Empty<GpuInfo>(),
++            Security = new SecurityInfo(null, false, null), Software = new SoftwareInfo(),
++            NetAdapters = new[]
++            {
++                new NicInfo { Name = "test NIC", ClassKey = @"HKLM\SOFTWARE\StutterGuard-test-not-installed", InstanceId = "test",
++                    Params = new() { new("*EEE", "EEE", "1", new() { ("0", "Disabled") }) },
++                    HiddenValues = new() { "ASPM" } },
++            },
++        };
++        var journal = new Journal(Path.Combine(Path.GetTempPath(), "sg-compat-" + Guid.NewGuid().ToString("N") + ".json"));
++        var power = PowerModule.Build(profile, journal, () => new AppOptions()).ToList();
++        Check($"build {build}: Fast Startup eligibility", (power.Single(t => t.Info.Id == "power.fast-startup").Detect().Status == TweakStatus.NotApplicable) == !win8);
++        Check($"build {build}: EPP and USB 3 rows are filtered", power.Any(t => t.Info.Id == "power.cpu.epp") == !legacy &&
++            power.Any(t => t.Info.Id == "power.usb.link-power") == win8);
++        var boot = BootTasksModule.Build(profile, journal, () => new AppOptions());
++        Check($"build {build}: global timer switch eligibility", (boot.Single(t => t.Info.Id == "boot.global-timer").Detect().Status != TweakStatus.NotApplicable) == global);
++        var nic = NetworkModule.Build(profile, journal).ToList();
++        Check($"build {build}: known NIC property retained, legacy uses reboot and skips hidden overrides",
++            nic.Single(t => t.Info.Id.EndsWith(".*EEE", StringComparison.Ordinal)).Info.NeedsReboot == legacy &&
++            nic.Any(t => t.Info.Id.EndsWith(".ASPM", StringComparison.Ordinal)) == !legacy);
++        Check($"build {build}: boot agent skips legacy NIC override and requires WMI support",
++            DevicePower.BuildApplyScript(windows).Contains(legacy ? "$legacy = $true" : "$legacy = $false") &&
++            (DevicePower.NotApplicable(windows, null) is not null) == legacy && DevicePower.NotApplicable(windows, 1) is null);
++    }
++    var win81 = new WindowsInfo("fixture", "", 9600, 0, "");
++    Check("legacy falls back to a copy of Balanced, not the active OEM plan", PowerPlanTarget.SelectTemplate(win81, new[] { PowerApi.Balanced }) == PowerApi.Balanced);
++    Check("legacy does not invent a missing template", PowerPlanTarget.SelectTemplate(win81, Array.Empty<Guid>()) is null);
++    var noFramework = new TimerTaskTweak(new Journal(Path.Combine(Path.GetTempPath(), "unused-" + Guid.NewGuid())),
++        () => new AppOptions(), defaultOn: true, hasFramework: () => false);
++    var timer = noFramework.Detect();
++    Check("timer without CLR 4 is unavailable and explains the prerequisite",
++        timer.Status == TweakStatus.NotApplicable && timer.Note?.Contains(".NET Framework 4.x") == true);
++}
+ Console.WriteLine("Row density: the needs-attention filter hides work already done, and nothing else");
+ {
+     // Audit item 7: a reader scanning a long tab wants to see only what still needs them. The filter is
+@@ -5848,8 +5911,9 @@ public FakeDriftTweak(Journal journal, string id, string key)
+ 
+     public int ApplyCount { get; private set; }
+     public bool FailOnApply { get; init; }
++    public string? BlockedReason { get; init; }
+ 
+-    protected override Probe Read() => new(Matches, Matches ? "tuned" : "stock", "tuned");
++    protected override Probe Read() => new(Matches, Matches ? "tuned" : "stock", "tuned", BlockedReason);
+ 
+     public override void Apply(TweakContext ctx)
+     {
+diff --git a/tools/EdgeProbe/EdgeProbe.csproj b/tools/EdgeProbe/EdgeProbe.csproj
+index 9b24066f72dde8d5ffa8affd85c49c4400801782..9450f0665dc31958786fbf7493af9ffea792dff5 100644
+--- a/tools/EdgeProbe/EdgeProbe.csproj
++++ b/tools/EdgeProbe/EdgeProbe.csproj
+@@ -1,7 +1,7 @@
+ <Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+     <OutputType>Exe</OutputType>
+-    <TargetFramework>net10.0</TargetFramework>
++    <TargetFramework>net6.0</TargetFramework>
+     <Nullable>enable</Nullable>
+     <ImplicitUsings>enable</ImplicitUsings>
+     <AssemblyName>EdgeProbe</AssemblyName>
