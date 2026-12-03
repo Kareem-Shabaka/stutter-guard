@@ -295,7 +295,7 @@ public static class JournalTargetValidator
     private static bool IsDriveLetter(string target)
     {
         string trimmed = target.EndsWith('\\') ? target[..^1] : target;
-        return trimmed.Length == 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':';
+        return trimmed.Length == 2 && (trimmed[0] is >= 'A' and <= 'Z' or >= 'a' and <= 'z') && trimmed[1] == ':';
     }
 
     // ------------------------------------------------------------------ shared rules
