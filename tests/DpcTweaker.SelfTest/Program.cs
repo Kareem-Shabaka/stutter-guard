@@ -23,6 +23,25 @@ void Check(string name, bool ok, string detail = "")
     else { failures++; Console.WriteLine("  FAIL  " + name + (detail.Length > 0 ? " -- " + detail : "")); }
 }
 
+/// <summary>True only when the action throws exactly <typeparamref name="T"/>.</summary>
+bool Throws<T>(Action action) where T : Exception
+{
+    try { action(); return false; }
+    catch (T) { return true; }
+    catch { return false; }
+}
+
+/// <summary>True when the generated script contains this text outside a comment line.</summary>
+bool UnguardedLine(string script, string needle) =>
+    script.Split('\n').Any(line => line.Contains(needle, StringComparison.Ordinal) && !line.TrimStart().StartsWith('#'));
+
+/// <summary>Runs the hardened-directory helper and reports whether the folder exists afterwards.</summary>
+bool CreateAndCheck(string dir)
+{
+    DataDirSecurity.EnsureHardenedDataDir(dir);
+    return Directory.Exists(dir);
+}
+
 Console.WriteLine("CpuTopology.Parse");
 {
     // A synthetic 9950X3D: 16 cores with SMT, CCD0 (CPUs 0-15) 96 MB L3, CCD1 (16-31) 32 MB L3.
@@ -298,9 +317,12 @@ Console.WriteLine("Journal");
     string tmp = Path.Combine(Path.GetTempPath(), "dpct-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(tmp);
     var j = new Journal(Path.Combine(tmp, "journal.json"));
-    j.RecordOriginal("t1", "reg", @"HKLM\X|A", true, "DWord", "1");
-    j.RecordOriginal("t1", "reg", @"HKLM\X|A", true, "DWord", "0"); // ignored: first record wins
-    j.RecordOriginal("t2", "reg", @"HKLM\X|A", true, "DWord", "0");
+    // A key the app really journals (GlobalTimerResolutionRequests): JournalTargetValidator only
+    // accepts the audited prefixes, so a synthetic HKLM\X would be refused when the script is built.
+    const string regKey = @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
+    j.RecordOriginal("t1", "reg", regKey + @"|A", true, "DWord", "1");
+    j.RecordOriginal("t1", "reg", regKey + @"|A", true, "DWord", "0"); // ignored: first record wins
+    j.RecordOriginal("t2", "reg", regKey + @"|A", true, "DWord", "0");
     j.MarkApplied("t1");
     j.SetState("plan.tuned", "abc");
     j.Save();
@@ -313,7 +335,8 @@ Console.WriteLine("Journal");
     j2.ClearTweak("t1");
     Check("clear tweak", j2.OriginalsFor("t1").Count == 0 && !j2.IsApplied("t1"));
     string undo = JournalRestorer.BuildUndoScript(j2);
-    Check("undo script has RegSet", undo.Contains("RegSet 'Registry::HKEY_LOCAL_MACHINE\\X' 'A' 'DWord' 0"), undo);
+    Check("undo script has RegSet",
+        undo.Contains("RegSet 'Registry::HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel' 'A' 'DWord' 0"), undo);
     Directory.Delete(tmp, true);
 }
 
@@ -1514,10 +1537,10 @@ Console.WriteLine("Wave 1 (F2.1 / F2.3 / F2.4): write-ahead journal, lockstep un
         j.SidecarWriter = _ => sidecar++;
 
         var txn = j.BeginTransaction("t.wal");
-        j.RecordOriginal("t.wal", "reg", @"HKLM\X|A", true, "DWord", "1");
+        j.RecordOriginal("t.wal", "reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|A", true, "DWord", "1");
         Check("WAL: the record is on disk before the caller mutates anything", new Journal(jf).OriginalsFor("t.wal").Count == 1);
         Check("WAL: the JSON record is written ahead, the sidecar is not (I/O stays halved)", sidecar == 0, sidecar.ToString());
-        j.RecordOriginal("t.wal", "reg", @"HKLM\X|A", true, "DWord", "9");
+        j.RecordOriginal("t.wal", "reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|A", true, "DWord", "9");
         Check("WAL: a repeat of the same target neither records nor re-flushes", sidecar == 0 && j.OriginalsFor("t.wal").Single().Data == "1");
         j.MarkApplied("t.wal");
         j.CommitTransaction(txn);
@@ -1526,7 +1549,7 @@ Console.WriteLine("Wave 1 (F2.1 / F2.3 / F2.4): write-ahead journal, lockstep un
 
         // a second tweak whose Apply throws
         var txn2 = j.BeginTransaction("t.fail");
-        j.RecordOriginal("t.fail", "reg", @"HKLM\X|B", true, "DWord", "0");
+        j.RecordOriginal("t.fail", "reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|B", true, "DWord", "0");
         Check("WAL: the failing tweak's before-state was on disk too", new Journal(jf).OriginalsFor("t.fail").Count == 1);
         bool rolledBack = j.RollbackTransaction(txn2);
         j.Flush();                              // what TweakEngine.Apply does in its finally
@@ -1750,7 +1773,7 @@ Console.WriteLine("Wave 4 (#1): a journal with explicit nulls must not throw");
         Check("nulls are data damage, not an unreadable file", !j.IsDegraded);
         Check("a null State reads as absent", j.GetState("options") is null);
 
-        j.RecordOriginal("t", "reg", @"HKLM\X|A", true, "DWord", "1");
+        j.RecordOriginal("t", "reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power|A", true, "DWord", "1");
         j.MarkApplied("t");
         j.SetState("k", "v");
         j.Flush();
@@ -1787,7 +1810,7 @@ Console.WriteLine("Wave 4 (#2/#5): a degraded journal refuses to be written");
         // The write-ahead step must abort the tweak rather than let it change the system.
         var txn = j.BeginTransaction("t.blocked");
         bool walThrew = false;
-        try { j.RecordOriginal("t.blocked", "reg", @"HKLM\X|Z", true, "DWord", "1"); }
+        try { j.RecordOriginal("t.blocked", "reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|Z", true, "DWord", "1"); }
         catch (InvalidOperationException) { walThrew = true; }
         Check("inside a transaction a failed WAL write throws (the tweak must not run)", walThrew);
         j.RollbackTransaction(txn);
@@ -2316,6 +2339,9 @@ Console.WriteLine("Universal drift across every category (real HKCU key, mutated
     Directory.CreateDirectory(dir);
     string savedDir = Paths.DataDir;
     Paths.DataDir = dir;
+    // These rows are the real tweak classes pointed at a throwaway HKCU hive instead of HKLM; the
+    // validator's production allow list is HKLM-only, so the self-test seam admits this one root.
+    JournalTargetValidator.TestOnlyRegRoots = new[] { @"HKCU\Software\StutterGuardSelfTest" };
     try
     {
         // "Factory" state: every value exists and reads 0, like a driver's default.
@@ -2444,6 +2470,7 @@ Console.WriteLine("Universal drift across every category (real HKCU key, mutated
     }
     finally
     {
+        JournalTargetValidator.TestOnlyRegRoots = Array.Empty<string>();
         Paths.DataDir = savedDir;
         try
         {
@@ -2774,6 +2801,52 @@ Console.WriteLine("Wave 15: a process restricted onto an interrupt core is named
     {
         Check("the live overlap sampler runs without throwing", false, ex.Message);
     }
+
+    // ---- issue #3/#4f: the scan asks for the least privilege it needs, and closes what it opens ----
+    // Process.Handle requests PROCESS_ALL_ACCESS in this runtime, so a read-only report asked for the
+    // right to write to - and to create a thread in - every process it listed. The checks below are
+    // the contract on the replacement: query rights only, and closed on every path.
+    ulong own = 0;
+    bool ownRead = false, ownThrew = false;
+    try { ownRead = ProcessOverlap.TryReadAffinity(Environment.ProcessId, out own); }
+    catch { ownThrew = true; }
+    Check("the query-only handle reads this process's affinity mask", !ownThrew && ownRead);
+    Check("...and the mask it reports is not zero", own != 0, "0x" + own.ToString("X"));
+
+    try
+    {
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        long runtimeMask = self.ProcessorAffinity.ToInt64();
+        Check("...and it agrees with the runtime's own reading of the same process",
+            (ulong)runtimeMask == own, $"limited=0x{own:X}, runtime=0x{runtimeMask:X}");
+    }
+    catch (Exception ex) { Check("...and it agrees with the runtime's own reading of the same process", false, ex.Message); }
+
+    // ---- boundary: a pid that is not a process is refused, not thrown ----
+    // Pid 0 is the System Idle Process, which OpenProcess documents as always failing; int.MaxValue
+    // is simply not a pid. Both must come back as an unreadable process, which is what the caller
+    // counts, rather than as an exception that would abort the whole scan.
+    bool zeroThrew = false, zeroRead = true;
+    try { zeroRead = ProcessOverlap.TryReadAffinity(0, out _); } catch { zeroThrew = true; }
+    Check("pid 0 is refused without throwing", !zeroThrew && !zeroRead, $"threw={zeroThrew}, read={zeroRead}");
+
+    bool hugeThrew = false, hugeRead = true;
+    try { hugeRead = ProcessOverlap.TryReadAffinity(int.MaxValue, out _); } catch { hugeThrew = true; }
+    Check("a pid no process can have is refused without throwing", !hugeThrew && !hugeRead,
+        $"threw={hugeThrew}, read={hugeRead}");
+
+    // A refusal must report a zero mask, so a caller cannot mistake a leftover value for a fresh read.
+    ProcessOverlap.TryReadAffinity(int.MaxValue, out ulong refused);
+    Check("a refused read leaves the mask at zero", refused == 0, "0x" + refused.ToString("X"));
+
+    // ---- and the handle a successful read opens does not survive the call ----
+    // A missing CloseHandle leaks one handle per read; 256 of them are counted here, and the
+    // allowance is far below that so background handle churn cannot mask a real leak.
+    int before = 0, after = 0;
+    using (var me = System.Diagnostics.Process.GetCurrentProcess()) before = me.HandleCount;
+    for (int i = 0; i < 256; i++) ProcessOverlap.TryReadAffinity(Environment.ProcessId, out _);
+    using (var me = System.Diagnostics.Process.GetCurrentProcess()) after = me.HandleCount;
+    Check("repeated query-only reads do not leak handles", after - before < 64, $"{before} -> {after}");
 }
 Console.WriteLine("Wave 16: a preset's ticks show what it includes, not what is left to do");
 {
@@ -4327,6 +4400,9 @@ Console.WriteLine("MPO: the tweak is gone, the override is offered for removal")
     Directory.CreateDirectory(dir);
     string savedDir = Paths.DataDir;
     Paths.DataDir = dir;
+    // The remover runs against a throwaway HKCU key instead of a display class key; the self-test
+    // seam admits that root so the journaled delete still reverts through the validator.
+    JournalTargetValidator.TestOnlyRegRoots = new[] { @"HKCU\Software\StutterGuardSelfTestMpo" };
     try
     {
         var j = new Journal(Path.Combine(dir, "journal.json"));
@@ -4430,6 +4506,7 @@ Console.WriteLine("MPO: the tweak is gone, the override is offered for removal")
     }
     finally
     {
+        JournalTargetValidator.TestOnlyRegRoots = Array.Empty<string>();
         Paths.DataDir = savedDir;
         try
         {
@@ -4673,6 +4750,91 @@ Console.WriteLine("Triage: names the costs that interrupt pinning cannot remove"
         try { Directory.Delete(tdir, true); } catch { }
     }
 }
+// ================================================================ R6: hard page faults, R2: Zen 5 BIOS knobs
+
+Console.WriteLine("R6: a sustained hard page fault rate is named, and not as something affinity moves");
+{
+    static bool IsPaging(TriageFinding f) => f.Title.Contains("Hard page fault", StringComparison.Ordinal);
+
+    // ---- normal case: a sustained rate that is plainly a paging machine ----
+    // 50 pages/sec sits between this project's two own readings (about 0.31 idle, about 78 during boot
+    // churn), so it is a rate the machine reaches while faulting and not while idle.
+    var paging = LatencyTriage.Scan(hardPageFaultsPerSec: 50.0).SingleOrDefault(IsPaging);
+    Check("a sustained hard page fault rate produces a finding", paging is not null,
+        string.Join(" | ", LatencyTriage.Scan(hardPageFaultsPerSec: 50.0).Select(x => x.Title)));
+    Check("the paging finding says affinity cannot fix it", paging is { AffinityCanFix: false });
+    Check("the paging finding reports the measured rate",
+        paging is not null && (paging.Title.Contains("50", StringComparison.Ordinal) ||
+                               paging.Detail.Contains("50", StringComparison.Ordinal)),
+        paging?.Title ?? "");
+    Check("the paging finding states affinity moves where a handler runs, never how long it takes",
+        paging is not null && paging.Guidance.Contains("which core a handler runs on", StringComparison.Ordinal) &&
+        paging.Guidance.Contains("never how long", StringComparison.Ordinal),
+        paging?.Guidance ?? "");
+    Check("the paging finding names the real causes rather than IRQ placement",
+        paging is not null && paging.Guidance.Contains("memory pressure", StringComparison.Ordinal) &&
+        paging.Guidance.Contains("not where an interrupt handler runs", StringComparison.Ordinal),
+        paging?.Guidance ?? "");
+    Check("the paging finding does not hand the user homework",
+        paging is not null && !paging.Guidance.Contains("Close ", StringComparison.Ordinal) &&
+        !paging.Guidance.Contains("Update ", StringComparison.Ordinal) &&
+        !paging.Guidance.Contains("unplug", StringComparison.OrdinalIgnoreCase),
+        paging?.Guidance ?? "");
+
+    // ---- boundary: an idle rate and an unavailable counter both stay quiet ----
+    Check("an idle rate (0.5 pages/sec) produces no paging finding",
+        !LatencyTriage.Scan(hardPageFaultsPerSec: 0.5).Any(IsPaging));
+    Check("an unavailable counter (null) produces no paging finding",
+        !LatencyTriage.Scan(hardPageFaultsPerSec: null).Any(IsPaging));
+    Check("the parameter defaults to null, so every existing caller is unchanged",
+        !LatencyTriage.Scan().Any(IsPaging));
+    Check("the threshold is the documented sustained rate, not zero",
+        LatencyTriage.HardPageFaultWarning == 20.0, LatencyTriage.HardPageFaultWarning.ToString());
+
+    // ---- exactly at the threshold, and a hair below it: the comparison is inclusive at 20.0 ----
+    Check("exactly the threshold (20.0 pages/sec) produces the paging finding",
+        LatencyTriage.Scan(hardPageFaultsPerSec: LatencyTriage.HardPageFaultWarning).Any(IsPaging));
+    Check("just below the threshold (19.99 pages/sec) produces no paging finding",
+        !LatencyTriage.Scan(hardPageFaultsPerSec: 19.99).Any(IsPaging));
+
+    // ---- hostile: a non-finite or negative rate is not a measurement ----
+    // An infinity would pass a bare ">= threshold" comparison and manufacture a finding, which is why
+    // the rule refuses every non-finite value instead of only NaN.
+    foreach (double hostile in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity, -5.0 })
+    {
+        bool threw = false;
+        IReadOnlyList<TriageFinding> got = Array.Empty<TriageFinding>();
+        try { got = LatencyTriage.Scan(hardPageFaultsPerSec: hostile); } catch { threw = true; }
+        Check($"a hostile rate ({hostile}) does not throw", !threw);
+        Check($"a hostile rate ({hostile}) produces no paging finding", !got.Any(IsPaging),
+            string.Join(" | ", got.Select(x => x.Title)));
+    }
+}
+
+Console.WriteLine("R2: the read-only BIOS checklist documents the three Zen 5 knobs");
+{
+    var zen5 = new SystemProfile
+    {
+        Windows = new WindowsInfo("Windows 11 Pro", "26H2", 26300, 9711, "Professional"),
+        CpuName = "AMD Ryzen 7 9800X3D 8-Core Processor", CpuVendor = "AMD",
+        Cpu = Topo(Enumerable.Range(0, 8).Select(c => (new[] { c * 2, c * 2 + 1 }, (byte)0)),
+            new[] { (0x0000FFFFUL, 96u << 20) }),
+        FormFactor = FormFactor.Desktop, FormFactorEvidence = "",
+        Gpus = Array.Empty<GpuInfo>(), Security = new SecurityInfo(0, false, false), Software = new SoftwareInfo(),
+    };
+    var bios = Recommendations.For(zen5, new AppOptions(), new AffinityPlan()).Single(r => r.Id == "bios");
+    string all = string.Join("\n", bios.Lines);
+    Check("the BIOS checklist mentions Latency Under Load",
+        all.Contains("Latency Under Load", StringComparison.Ordinal), all);
+    Check("the BIOS checklist mentions Zen 5 Gaming Optimizations",
+        all.Contains("Zen 5 Gaming Optimizations", StringComparison.Ordinal), all);
+    Check("the BIOS checklist mentions CPU Speculative Store Modes",
+        all.Contains("CPU Speculative Store Modes", StringComparison.Ordinal), all);
+    Check("the Zen 5 entries stay read-only firmware guidance",
+        bios.When == "Always" && bios.Lines[0].Contains("never changes BIOS settings", StringComparison.Ordinal),
+        bios.When);
+}
+
 // ================================================================ 2026-11-18: the regression pass
 
 Console.WriteLine("A suppressed plan advertises nothing and keeps every applied pin revertible");
@@ -5398,6 +5560,335 @@ Console.WriteLine("Windows compatibility policy: legacy builds and modern contro
     var win81 = new WindowsInfo("fixture", "", 9600, 0, "");
     Check("legacy falls back to a copy of Balanced, not the active OEM plan", PowerPlanTarget.SelectTemplate(win81, new[] { PowerApi.Balanced }) == PowerApi.Balanced);
     Check("legacy does not invent a missing template", PowerPlanTarget.SelectTemplate(win81, Array.Empty<Guid>()) is null);
+    var noFramework = new TimerTaskTweak(new Journal(Path.Combine(Path.GetTempPath(), "unused-" + Guid.NewGuid())),
+        () => new AppOptions(), defaultOn: true, hasFramework: () => false);
+    var timer = noFramework.Detect();
+    Check("timer without CLR 4 is unavailable and explains the prerequisite",
+        timer.Status == TweakStatus.NotApplicable && timer.Note?.Contains(".NET Framework 4.x") == true);
+}
+Console.WriteLine("Row density: the needs-attention filter hides work already done, and nothing else");
+{
+    // Audit item 7: a reader scanning a long tab wants to see only what still needs them. The filter is
+    // a way of looking at the list, never a change to it, so the tests check both halves: the visible
+    // rows, and the rows / ticks / summary the buttons actually use.
+    string dir = Path.Combine(Path.GetTempPath(), "dpc-filter-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string savedDir = Paths.DataDir;
+    Paths.DataDir = dir;
+    try
+    {
+        var j = new Journal(Path.Combine(dir, "journal.json"));
+        var topo = Topo(Enumerable.Range(0, 16).Select(c => (new[] { c * 2, c * 2 + 1 }, (byte)0)),
+            new[] { (0x0000FFFFUL, 96u << 20), (0xFFFF0000UL, 32u << 20) });
+        var profile = new SystemProfile
+        {
+            Windows = new WindowsInfo("Windows 11 Pro", "26H2", 26300, 9711, "Professional"),
+            CpuName = "AMD Ryzen 9 9950X3D 16-Core Processor", CpuVendor = "AMD", Cpu = topo,
+            FormFactor = FormFactor.Desktop, FormFactorEvidence = "",
+            Gpus = Array.Empty<GpuInfo>(), Security = new SecurityInfo(0, false, false), Software = new SoftwareInfo(),
+            Devices = DesktopDevices(),
+        };
+        var engine = new TweakEngine(profile, j);
+        engine.SetOptions(engine.Options.With(o =>
+        {
+            o.PlanTarget = PlanTargetKind.TunedUltimate;
+            o.PowerProfile = PowerProfileKind.Full;
+        }));
+
+        var main = new MainViewModel(new FakeUiHost());
+        var power = main.Pages.OfType<ModulePageViewModel>().First(p => p.Module == "Power");
+        power.Load(engine, carryTicks: false);
+
+        var rows = power.Rows;
+        Check("the filter starts off, so the tab looks exactly as it did before", !power.ShowNeedsAttentionOnly);
+        Check("the Power tab has rows to filter", rows.Count >= 6, rows.Count.ToString());
+        Check("with the filter off the list shows every row",
+            power.VisibleItems.OfType<TweakRowViewModel>().Count() == rows.Count);
+        Check("...and the label says Everything", power.FilterSummary.StartsWith("Everything", StringComparison.Ordinal), power.FilterSummary);
+
+        // ---- normal case: a tab with a mix of clean and needing-attention rows ----
+        // Deliberately one of each status the filter claims to keep, plus the one it claims to hide.
+        var mixed = new[]
+        {
+            TweakStatus.NotApplied, TweakStatus.Applied, TweakStatus.Drifted,
+            TweakStatus.NotEffective, TweakStatus.Failed, TweakStatus.Applied,
+        };
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var s = i < mixed.Length ? mixed[i] : TweakStatus.Applied;
+            rows[i].Update(new TweakState(s, "now", "planned"));
+        }
+        Check("four of the six sample statuses need attention", power.NeedsAttentionCount == 4, power.NeedsAttentionCount.ToString());
+
+        power.ShowNeedsAttentionOnly = true;
+        var shown = power.VisibleItems.OfType<TweakRowViewModel>().ToList();
+        Check("the filter keeps only the rows that need attention", shown.Count == 4, shown.Count.ToString());
+        Check("...an already-applied row is hidden", !shown.Contains(rows[1]));
+        Check("...a not-applied row stays", shown.Contains(rows[0]));
+        Check("...a drifted row stays", shown.Contains(rows[2]));
+        Check("...a not-effective row stays", shown.Contains(rows[3]));
+        Check("...a failed row stays", shown.Contains(rows[4]));
+        Check("...and every listed row really does need attention",
+            shown.All(r => r.NeedsWork || r.Status == TweakStatus.NotEffective),
+            string.Join(", ", shown.Select(r => r.Status.ToString())));
+        Check("the full row list is not shortened by the filter", power.Rows.Count == rows.Count,
+            power.Rows.Count + " vs " + rows.Count);
+        Check("the label names the filtered view and its count",
+            power.FilterSummary.StartsWith("Needs attention (4 of ", StringComparison.Ordinal), power.FilterSummary);
+        Check("the empty state stays hidden while rows match", !power.HasAttentionEmptyState);
+        // A filtered section must not leave its header behind with nothing under it.
+        bool everyHeaderHasARow = true;
+        for (int i = 0; i < power.VisibleItems.Count; i++)
+        {
+            if (power.VisibleItems[i] is not GroupHeaderViewModel) continue;
+            if (i + 1 >= power.VisibleItems.Count || power.VisibleItems[i + 1] is not TweakRowViewModel)
+            {
+                everyHeaderHasARow = false;
+                break;
+            }
+        }
+        Check("no group header is left with nothing under it", everyHeaderHasARow);
+
+        power.ShowNeedsAttentionOnly = false;
+        Check("turning it off restores every row",
+            power.VisibleItems.OfType<TweakRowViewModel>().Count() == rows.Count);
+        Check("...and every group header",
+            power.VisibleItems.OfType<GroupHeaderViewModel>().Count() == power.Items.OfType<GroupHeaderViewModel>().Count());
+
+        // ---- boundary case: nothing needs attention ----
+        foreach (var r in rows) r.Update(new TweakState(TweakStatus.Applied, "now", "planned"));
+        Check("a fully applied tab needs nothing", power.NeedsAttentionCount == 0, power.NeedsAttentionCount.ToString());
+        Check("the empty state is hidden while the filter is off", !power.HasAttentionEmptyState);
+        Check("a clean tab still lists all its rows when the filter is off",
+            power.VisibleItems.OfType<TweakRowViewModel>().Count() == rows.Count);
+
+        power.ShowNeedsAttentionOnly = true;
+        Check("with the filter on and nothing to show, no row is listed",
+            power.VisibleItems.OfType<TweakRowViewModel>().Count() == 0);
+        Check("...no orphan group header is listed either",
+            power.VisibleItems.OfType<GroupHeaderViewModel>().Count() == 0);
+        Check("...and the empty-state flag is set so the page can explain the blank list", power.HasAttentionEmptyState);
+
+        power.ShowNeedsAttentionOnly = false;
+        Check("turning the filter off clears the empty state", !power.HasAttentionEmptyState);
+
+        // ---- safety case: a view toggle must not touch a tick or the apply plan ----
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var s = i < mixed.Length ? mixed[i] : TweakStatus.Applied;
+            rows[i].Update(new TweakState(s, "now", "planned"));
+        }
+        power.RecomputeSelectionSummary();
+        var ticksBefore = rows.Select(r => (r.Info.Id, r.IsSelected)).ToList();
+        string summaryBefore = power.SelectionSummary;
+        string previewBefore = power.SelectionPreview;
+        int selectedNeedingWorkBefore = rows.Count(r => r.IsSelected && r.IsApplicable && r.NeedsWork);
+
+        power.ShowNeedsAttentionOnly = true;
+        power.ShowNeedsAttentionOnly = false;
+
+        Check("toggling the filter changes no tick",
+            ticksBefore.SequenceEqual(rows.Select(r => (r.Info.Id, r.IsSelected))),
+            string.Join(", ", ticksBefore.Where(t => rows.First(r => r.Info.Id == t.Id).IsSelected != t.IsSelected).Select(t => t.Id)));
+        Check("...no row leaves the list the buttons read",
+            power.Rows.Count == rows.Count && power.Items.OfType<TweakRowViewModel>().Count() == rows.Count);
+        Check("...Apply selected would still act on the same number of rows",
+            rows.Count(r => r.IsSelected && r.IsApplicable && r.NeedsWork) == selectedNeedingWorkBefore,
+            selectedNeedingWorkBefore + " -> " + rows.Count(r => r.IsSelected && r.IsApplicable && r.NeedsWork));
+        power.RecomputeSelectionSummary();
+        Check("...and the selection summary is unchanged", power.SelectionSummary == summaryBefore, power.SelectionSummary);
+        Check("...and so is the preview of what would be applied", power.SelectionPreview == previewBefore);
+    }
+    finally
+    {
+        Paths.DataDir = savedDir;
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
+Console.WriteLine("Security #1: journal targets are validated and the data folder is hardened");
+{
+    string dataDir = Path.Combine(Path.GetTempPath(), "dpc-sec-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dataDir);
+    try
+    {
+        // ---------------------------------------------------------------- normal: every kind the app records
+        const string gpuClass = @"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000";
+        const string nicClass = @"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\0001";
+        const string pnp = @"HKLM\SYSTEM\CurrentControlSet\Enum\PCI\VEN_1002&DEV_7550&SUBSYS_06131043&REV_C0\6&18FCC1A5&0&00000009\Device Parameters\Interrupt Management\Affinity Policy";
+        string[] realRegTargets =
+        {
+            gpuClass + "|DisableDMACopy",
+            nicClass + "|*RssBaseProcNumber",
+            pnp + "|DevicePolicy",
+            pnp.Replace("Affinity Policy", "MessageSignaledInterruptProperties") + "|MSISupported",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers|OverlayTestMode",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|GlobalTimerResolutionRequests",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power|HiberbootEnabled",
+        };
+        foreach (string t in realRegTargets)
+            Check("every real reg prefix is accepted: " + t[(t.IndexOf('|') + 1)..], JournalTargetValidator.IsAllowed("reg", t, dataDir), t);
+
+        Check("file inside the data folder is accepted",
+            JournalTargetValidator.IsAllowed("file", Path.Combine(dataDir, "Backups", "x.reg"), dataDir));
+        Check("the installed app executable is accepted",
+            JournalTargetValidator.IsAllowed("file", Paths.InstalledExe, dataDir), Paths.InstalledExe);
+        Check("the installed timer tool is accepted",
+            JournalTargetValidator.IsAllowed("file", Paths.InstalledTimerExe, dataDir), Paths.InstalledTimerExe);
+        Check("the app's own boot task path is accepted",
+            JournalTargetValidator.IsAllowed("task", TaskSched.FullPath("Timer resolution"), dataDir));
+        Check("a catalog task path is accepted",
+            JournalTargetValidator.IsAllowed("task-enabled", @"\Microsoft\Windows\Multimedia\SystemSoundsService", dataDir));
+        foreach (string svc in new[] { "SysMain", "edgeupdate", "AdobeARMservice", "LightingService" })
+            Check("service name accepted: " + svc, JournalTargetValidator.IsAllowed("svc", svc, dataDir), svc);
+        var scheme = Guid.NewGuid();
+        Check("power target is accepted",
+            JournalTargetValidator.IsAllowed("power", JournalRestorer.PowerTarget(scheme, scheme, scheme, false), dataDir));
+        Check("power-active is accepted", JournalTargetValidator.IsAllowed("power-active", "active", dataDir));
+        Check("plan-created is accepted", JournalTargetValidator.IsAllowed("plan-created", scheme.ToString(), dataDir));
+        Check("devicepower is accepted", JournalTargetValidator.IsAllowed("devicepower", "devices", dataDir));
+        Check("restorepoint drive is accepted", JournalTargetValidator.IsAllowed("restorepoint", "C:", dataDir));
+        Check("no other kind is accepted", !JournalTargetValidator.IsAllowed("shell", "calc.exe", dataDir) &&
+                                           !JournalTargetValidator.IsAllowed("", "x", dataDir) &&
+                                           !JournalTargetValidator.IsAllowed("reg", null, dataDir));
+
+        Check("power data must be an unsigned decimal", JournalTargetValidator.IsAllowedData("power", null, "50") &&
+                                                        !JournalTargetValidator.IsAllowedData("power", null, "50; calc.exe"));
+        Check("power-active data must be a GUID", JournalTargetValidator.IsAllowedData("power-active", null, scheme.ToString()) &&
+                                                  !JournalTargetValidator.IsAllowedData("power-active", null, "x; calc.exe"));
+        Check("svc data must be Start|Delayed", JournalTargetValidator.IsAllowedData("svc", null, "2|1") &&
+                                                JournalTargetValidator.IsAllowedData("svc", null, "2|") &&
+                                                !JournalTargetValidator.IsAllowedData("svc", null, "2; calc.exe"));
+        Check("a reg entry with no old value carries no data", JournalTargetValidator.IsAllowedData("reg", null, null) &&
+                                                               !JournalTargetValidator.IsAllowedData("reg", "DWord", null));
+
+        // ---------------------------------------------------------------- hostile file targets
+        string outside = Path.Combine(Path.GetTempPath(), "dpc-sec-outside-" + Guid.NewGuid().ToString("N") + ".txt");
+        string traversal = Path.Combine(dataDir, "..", "..", "Windows", "win.ini");
+        string ads = Path.Combine(dataDir, "foo.txt:ads");
+        Check("System32 is refused", !JournalTargetValidator.IsAllowed("file", @"C:\Windows\System32\cmd.exe", dataDir));
+        Check("parent traversal is refused", !JournalTargetValidator.IsAllowed("file", traversal, dataDir), traversal);
+        Check("an alternate data stream is refused", !JournalTargetValidator.IsAllowed("file", ads, dataDir), ads);
+        Check("a space-padded parent segment (Win32 trims it to ..) is refused",
+            !JournalTargetValidator.IsAllowed("file", Path.Combine(dataDir, ".. ", "Windows", "win.ini"), dataDir));
+        Check("a dots-only segment is refused",
+            !JournalTargetValidator.IsAllowed("file", Path.Combine(dataDir, "...", "win.ini"), dataDir));
+        Check("the data folder itself is not a file target", !JournalTargetValidator.IsAllowed("file", dataDir, dataDir));
+
+        // The restore path must refuse it too, and the outside file must still be there afterwards.
+        File.WriteAllText(outside, "keep me");
+        bool refusedRestore = false;
+        try
+        {
+            JournalRestorer.Restore(new JournalEntry { Kind = "file", Target = outside, Existed = false }, dataDir);
+        }
+        catch (InvalidOperationException) { refusedRestore = true; }
+        Check("restore refuses to delete a file outside the data folder", refusedRestore);
+        Check("...and the file is still there", File.Exists(outside) && File.ReadAllText(outside) == "keep me");
+        try { File.Delete(outside); } catch { }
+
+        // Positive control: a file the journal legitimately created inside the data folder is deleted.
+        string inside = Path.Combine(dataDir, "created-by-app.txt");
+        File.WriteAllText(inside, "x");
+        JournalRestorer.Restore(new JournalEntry { Kind = "file", Target = inside, Existed = false }, dataDir);
+        Check("a recorded file inside the data folder is still deleted", !File.Exists(inside));
+
+        // ---------------------------------------------------------------- hostile registry targets
+        Check("HKLM\\SAM is refused", !JournalTargetValidator.IsAllowed("reg", @"HKLM\SAM\SAM|x", dataDir));
+        Check("a Run key is refused",
+            !JournalTargetValidator.IsAllowed("reg", @"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|evil", dataDir));
+        Check("the Services hive is not a reg target",
+            !JournalTargetValidator.IsAllowed("reg", @"HKLM\SYSTEM\CurrentControlSet\Services\Evil|Start", dataDir));
+        Check(".. in a registry key is refused",
+            !JournalTargetValidator.IsAllowed("reg", @"HKLM\SYSTEM\CurrentControlSet\Control\Class\..\..\..\SAM|evil", dataDir));
+        Check("a NUL byte in a registry target is refused",
+            !JournalTargetValidator.IsAllowed("reg", gpuClass + "|ev\0il", dataDir));
+        Check("a newline in a registry target is refused",
+            !JournalTargetValidator.IsAllowed("reg", gpuClass + "|evil\nWrite-Host x", dataDir));
+        Check("a semicolon in a registry value name is refused",
+            !JournalTargetValidator.IsAllowed("reg", gpuClass + "|evil; calc.exe", dataDir));
+        Check("restore refuses a Run key without touching it",
+            Throws<InvalidOperationException>(() => JournalRestorer.Restore(
+                new JournalEntry { Kind = "reg", Target = @"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|evil" }, dataDir)));
+
+        // ---------------------------------------------------------------- hostile svc / task / comment injection
+        Check("a service name with a command separator is refused",
+            !JournalTargetValidator.IsAllowed("svc", "SysMain; calc.exe", dataDir));
+        Check("a service name with a newline is refused",
+            !JournalTargetValidator.IsAllowed("svc", "SysMain\ncalc.exe", dataDir));
+        Check("a task path with $(...) is refused",
+            !JournalTargetValidator.IsAllowed("task", @"\Evil\$(calc.exe)", dataDir));
+        Check("a task path with a newline is refused",
+            !JournalTargetValidator.IsAllowed("task-enabled", "\\Evil\r\ncalc.exe", dataDir));
+
+        string jf = Path.Combine(dataDir, "journal.json");
+        var hostile = new Journal(jf);
+        hostile.RecordOriginal("svc.evil", "svc", "SysMain; calc.exe", true, null, "2|");
+        hostile.RecordOriginal("task.evil", "task", @"\Evil\$(calc.exe)", false, null, null);
+        hostile.RecordOriginal("reg.evil", "reg", @"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run|evil", true, "DWord", "0");
+        // A newline in the tweak id would end the comment and start a command.
+        hostile.RecordOriginal("id\r\nWrite-Host INJECTED_MARKER", "reg",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel|Fine", true, "DWord", "1");
+        string hostileScript = JournalRestorer.BuildUndoScript(hostile);
+        Check("the script names each refused entry", hostileScript.Contains("# REFUSED (disallowed target)"), hostileScript);
+        Check("no refused entry becomes an uncommented command",
+            !UnguardedLine(hostileScript, "calc.exe") && !UnguardedLine(hostileScript, "INJECTED_MARKER"), hostileScript);
+        Check("the legitimate entry in the same journal is still undone",
+            hostileScript.Contains("HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel' 'Fine'"), hostileScript);
+        Check("a comment never spans two lines: the id's newline was flattened",
+            hostileScript.Contains("# id  Write-Host INJECTED_MARKER"), hostileScript);
+
+        // ---------------------------------------------------------------- reparse point guard
+        string real = Path.Combine(Path.GetTempPath(), "dpc-sec-real-" + Guid.NewGuid().ToString("N"));
+        string link = Path.Combine(Path.GetTempPath(), "dpc-sec-link-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(real);
+        Check("a plain folder is not a reparse point", !DataDirSecurity.IsReparsePoint(real));
+        Check("a missing path is not a reparse point", !DataDirSecurity.IsReparsePoint(Path.Combine(real, "nope")));
+        bool junction = false;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + real + "\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using var proc = System.Diagnostics.Process.Start(psi);
+            proc?.WaitForExit(15000);
+            junction = Directory.Exists(link);
+        }
+        catch { /* no junction support in this environment: the checks below are skipped */ }
+        if (junction)
+        {
+            Check("a junction is detected", DataDirSecurity.IsReparsePoint(link));
+            Check("EnsureNotReparsePoint refuses a junction",
+                Throws<InvalidOperationException>(() => DataDirSecurity.EnsureNotReparsePoint(link, "test folder")));
+            Check("EnsureHardenedDataDir refuses a junctioned data folder",
+                Throws<InvalidOperationException>(() => DataDirSecurity.EnsureHardenedDataDir(link)));
+            try { Directory.Delete(link); } catch { }
+        }
+        else
+        {
+            Console.WriteLine("  skip  junction creation is not available here (the attribute check still covers a plain folder)");
+        }
+        Check("a missing data folder is created when it is under temp",
+            CreateAndCheck(Path.Combine(real, "new")));
+        try { Directory.Delete(real, true); } catch { }
+
+        // ---------------------------------------------------------------- anti-cheat skip (Issue #3)
+        Check("vgc is an anti-cheat process", ProcessOverlap.IsAntiCheatProcess("vgc"));
+        Check("EasyAntiCheat_EOS is an anti-cheat process", ProcessOverlap.IsAntiCheatProcess("EasyAntiCheat_EOS"));
+        Check("the check is case-insensitive and tolerates .exe",
+            ProcessOverlap.IsAntiCheatProcess("VGC") && ProcessOverlap.IsAntiCheatProcess("easyanticheat_eos.exe"));
+        Check("notepad is opened normally", !ProcessOverlap.IsAntiCheatProcess("notepad"));
+        Check("null, empty and whitespace are not anti-cheat", !ProcessOverlap.IsAntiCheatProcess(null) &&
+                                                             !ProcessOverlap.IsAntiCheatProcess("") &&
+                                                             !ProcessOverlap.IsAntiCheatProcess("   "));
+    }
+    finally
+    {
+        try { Directory.Delete(dataDir, true); } catch { }
+    }
 }
 Console.WriteLine($"{passed} passed, {failures} failed");
 return failures == 0 ? 0 : 1;

@@ -13,10 +13,11 @@ public static class JournalRestorer
     public static void RestoreTweak(Journal journal, string tweakId)
     {
         var entries = journal.OriginalsFor(tweakId).Reverse().ToList();
+        string dataDir = JournalDir(journal);
         var errors = new List<string>();
         foreach (var e in entries)
         {
-            try { Restore(e); }
+            try { Restore(e, dataDir); }
             catch (Exception ex) { errors.Add(ex.Message); Log.Error($"Revert {tweakId} {e.Kind} {e.Target}: {ex.Message}"); }
         }
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
@@ -29,10 +30,11 @@ public static class JournalRestorer
     public static (int Restored, List<string> Errors) RestoreAll(Journal journal)
     {
         var errors = new List<string>();
+        string dataDir = JournalDir(journal);
         int ok = 0;
         foreach (var e in journal.OldestPerTarget())
         {
-            try { Restore(e); ok++; }
+            try { Restore(e, dataDir); ok++; }
             catch (Exception ex) { errors.Add($"{e.Kind} {e.Target}: {ex.Message}"); }
         }
         if (errors.Count == 0)
@@ -52,8 +54,27 @@ public static class JournalRestorer
         return (ok, errors);
     }
 
-    public static void Restore(JournalEntry e)
+    /// <summary>
+    /// Puts one recorded before-state back.
+    /// <para>
+    /// The entry comes from journal.json, which is untrusted data: on a machine where the data folder
+    /// was writable it may name any file, registry key, service or task. Every entry is therefore
+    /// checked by <see cref="JournalTargetValidator"/> first and refused with an error naming it -
+    /// nothing is deleted, written or run - unless it is a target this app records.
+    /// </para>
+    /// </summary>
+    /// <param name="dataDir">The journal's folder, for deciding whether a <c>file</c> target is inside it.</param>
+    public static void Restore(JournalEntry e, string? dataDir = null)
     {
+        string folder = dataDir ?? Paths.DataDir;
+        if (!JournalTargetValidator.IsAllowed(e.Kind, e.Target, folder) ||
+            !JournalTargetValidator.IsAllowedData(e.Kind, e.ValueKind, e.Data))
+        {
+            throw new InvalidOperationException(
+                $"Refused journal entry ({Comment(e.Kind)} {Comment(e.Target)}): it is not a target Stutter " +
+                "Guard records, so nothing was changed. Delete journal.json and restore from a backup set.");
+        }
+
         switch (e.Kind)
         {
             case "reg":
@@ -76,7 +97,13 @@ public static class JournalRestorer
                 if (TaskSched.Query(e.Target).Exists) TaskSched.Delete(e.Target);
                 break;
             case "file":
-                if (!e.Existed && File.Exists(e.Target)) File.Delete(e.Target);
+                // Never act through a reparse point: a link at the recorded name would make the
+                // deletion (or its failure) about something other than the file the journal meant.
+                if (!e.Existed && File.Exists(e.Target))
+                {
+                    DataDirSecurity.EnsureNotReparsePoint(e.Target, "The recorded file");
+                    File.Delete(e.Target);
+                }
                 break;
             case "devicepower":
                 DevicePower.RestoreFromBackup();
@@ -147,6 +174,27 @@ public static class JournalRestorer
 
     // ------------------------------------------------------------------ undo-all.ps1
 
+    /// <summary>The folder the journal's file targets are checked against.</summary>
+    private static string JournalDir(Journal journal)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(Path.GetFullPath(journal.FilePath));
+            return string.IsNullOrEmpty(dir) ? Paths.DataDir : dir;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return Paths.DataDir;
+        }
+    }
+
+    /// <summary>
+    /// One line of comment text. Journal fields are attacker-controlled, and a newline inside a
+    /// comment would end the comment and start a command, so control characters become spaces.
+    /// </summary>
+    private static string Comment(string? text) =>
+        text is null ? "" : new string(text.Select(c => c < 0x20 || c == 0x7F ? ' ' : c).ToArray());
+
     /// <summary>A PowerShell script that undoes everything in the journal, without the app.</summary>
     public static string BuildUndoScript(Journal journal)
     {
@@ -160,9 +208,21 @@ public static class JournalRestorer
         sb.AppendLine("function RegDel($path, $name) { Remove-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue; Write-Host \"removed $name\" }");
         sb.AppendLine();
 
+        string dataDir = JournalDir(journal);
         foreach (var e in journal.OldestPerTarget())
         {
-            sb.AppendLine("# " + e.TweakId);
+            // journal.json is untrusted input. Only a target in a shape this app records is turned
+            // into a command; anything else is commented out in full, so a tampered journal cannot
+            // smuggle a command into a script the user runs as administrator.
+            if (!JournalTargetValidator.IsAllowed(e.Kind, e.Target, dataDir) ||
+                !JournalTargetValidator.IsAllowedData(e.Kind, e.ValueKind, e.Data))
+            {
+                sb.AppendLine("# " + Comment(e.TweakId));
+                sb.AppendLine("# REFUSED (disallowed target): " + Comment(e.Kind + " " + e.Target));
+                continue;
+            }
+
+            sb.AppendLine("# " + Comment(e.TweakId));
             switch (e.Kind)
             {
                 case "reg":
@@ -238,6 +298,11 @@ public static class JournalRestorer
     {
         try
         {
+            // The folder and the script it holds are part of the trusted set: a link at either name
+            // could redirect the write, and an unprivileged folder gives an attacker the script itself.
+            DataDirSecurity.EnsureHardenedDataDir(Paths.DataDir);
+            DataDirSecurity.EnsureNotReparsePoint(Paths.UndoAllScript, "undo-all.ps1");
+
             // The undo script is the only way back when the app can't run. If the journal
             // failed to load, what we have in memory is empty, and rewriting the script
             // from it would replace a good restore path with a no-op.

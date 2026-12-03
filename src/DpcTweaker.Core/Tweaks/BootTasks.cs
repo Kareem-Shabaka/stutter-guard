@@ -124,16 +124,21 @@ public sealed class TimerTaskTweak : TweakBase
     public const string TaskName = "Timer resolution";
     public static string TaskPath => TaskSched.FullPath(TaskName);
     private readonly Func<AppOptions> _options;
+    private readonly Func<bool> _hasFramework;
+    private const string FrameworkRequired = "DpcTimerRes needs .NET Framework 4.x (64-bit). The main app's bundled .NET 6 does not provide it.";
 
-    public TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn) : base(new TweakInfo
+    public TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn)
+        : this(journal, options, defaultOn, HasFramework) { }
+
+    internal TimerTaskTweak(Journal journal, Func<AppOptions> options, bool defaultOn, Func<bool> hasFramework) : base(new TweakInfo
     {
         Id = "boot.timer",
         Module = "Boot tasks",
         Title = "Hold the timer at 0.5 ms from every logon",
-        What = "Installs DpcTimerRes.exe (the app's own 40 KB tool) and a logon task that starts it hidden, with no time limit and restart on failure. It asks Windows for the chosen resolution and tells Windows 11 not to drop that request just because it has no window.",
+        What = "Installs DpcTimerRes.exe (the app's own 6.6 KB tool) and a logon task that starts it hidden, with no time limit and restart on failure. It asks Windows for the chosen resolution and tells Windows 11 not to drop that request just because it has no window.",
         Why = "Mixed evidence. The desktop runs it; the keep-or-drop test (MK1 1% lows with it on vs off) is still open. LatencyMon showed the CCD1 spikes weren't caused by it.",
         Cost = "Doubles timer interrupts on every core. On laptops it also stops the CPU resting on battery.",
-        CanBreak = "Needs \"Global timer requests\" on Windows 11 for system-wide effect. That switch is not needed on Windows 7–8.1.",
+        CanBreak = FrameworkRequired + " Needs \"Global timer requests\" on Windows 11 for system-wide effect. That switch is not needed on Windows 7–8.1.",
         Evidence = Evidence.Anecdotal,
         CostClass = TweakCost.Small,
         Risk = Risk.Low,
@@ -141,6 +146,15 @@ public sealed class TimerTaskTweak : TweakBase
     }, journal)
     {
         _options = options;
+        _hasFramework = hasFramework;
+    }
+
+    private static bool HasFramework()
+    {
+        // Microsoft Learn: determine which .NET Framework versions are installed (NDP v4, 64-bit view).
+        const string key = @"HKLM\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\";
+        return RegistryOps.ReadDword(key + "Full", "Release") is >= 378389 ||
+            RegistryOps.ReadDword(key + "Full", "Install") == 1 || RegistryOps.ReadDword(key + "Client", "Install") == 1;
     }
 
     private string Args => _options().TimerResolution.ToString(CultureInfo.InvariantCulture);
@@ -175,6 +189,7 @@ public sealed class TimerTaskTweak : TweakBase
 
     protected override Probe Read()
     {
+        if (!_hasFramework()) return new Probe(false, "unavailable", Args, FrameworkRequired);
         var res = Kernel.TimerResolution();
         if (res is null) return new Probe(false, "?", Args, "Windows did not report timer capabilities.");
         TaskSched.ListAll();
@@ -202,6 +217,7 @@ public sealed class TimerTaskTweak : TweakBase
 
     public override void Apply(TweakContext ctx)
     {
+        if (!_hasFramework()) throw new InvalidOperationException(FrameworkRequired);
         StopTool();
         Installer.EnsureTimerExe(ctx, Info.Id);
         bool existed = TaskSched.Query(TaskPath).Exists;

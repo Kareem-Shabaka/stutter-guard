@@ -411,6 +411,48 @@ Shipped as **1.1.0**: 971 assertions at release. The instruments behind the numb
 
 ---
 
+## Wave 15 - v1.4.1 to v1.4.2 + Hardening & Triage
+
+### v1.4.1 - reporting, signing, packaging
+
+| Change | Detail |
+|---|---|
+| **No base64 on a command line** | Every internal PowerShell call used `-EncodedCommand`. The bridge now writes a readable temporary `.ps1`, runs it, and deletes it afterwards. The built `DpcTweaker.Core.dll` contains 0 occurrences of `-EncodedCommand`. |
+| **Signing wired end to end** | `sign.cmd` signs and timestamps a local build and verifies with `/pa`, exiting 2 when no certificate is configured. The release workflow signs before upload and fails the release if a configured identity does not verify. |
+| **Reporting endpoint provisioned at build time** | `BuildSecrets.props` is git-ignored and filled from repository secrets. No address is compiled into the source tree; with none provisioned the app asks for one or saves the report locally. |
+| **WinGet and Scoop manifests** | Both package manifests added, pinned to the 1.4.1 asset and hash. |
+| **Reporting defects fixed** | Two committed webhook URLs were revoked and removed. A 404 now states that a publicly posted webhook is deleted permanently, and every https destination is redacted to its last path segment in the preview. |
+
+Measured: **1,476 assertions, 0 failures** (1,438 at v1.4.0); 0 webhook-shaped URLs across 102 tracked
+text files.
+
+### v1.4.2 - support links and community results
+
+| Change | Detail |
+|---|---|
+| **In-app support** | Direct **Support on Patreon** and **GitHub Sponsors** actions in the sidebar and Home screen, using high-contrast styles across light and dark Fluent themes. |
+| **Repository sponsorship metadata** | `.github/FUNDING.yml` and `README.md` carry Patreon alongside GitHub Sponsors, with top-of-page download and support actions. |
+| **Packaging and documentation** | Scoop and WinGet manifests, issue templates, real-time audio/DAW scope documentation, and the Interrupts topology screenshot. |
+| **Independent community results** | Reports from a 9800X3D with 8000 Hz peripherals, a debloated Windows 11 install, and a dual-CCD Ryzen DAW system are linked from the README with instrument and source. |
+
+Measured: **1,476 assertions, 0 failures**.
+
+### Post-v1.4.2 hardening
+
+| Commit | Change |
+|---|---|
+| `f10c994` | `ProcessOverlap` reads affinity through `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` instead of `Process.Handle`, which requests `PROCESS_ALL_ACCESS`; handles close on every path, and `IsShielded` survives a process that exits between the snapshot and the check. Triage reads Windows' `\Memory\Pages Input/sec` through PDH and fails closed - an unreadable counter stays null, never zero - and names a sustained hard-pagefault rate as memory pressure that affinity cannot move. The read-only BIOS checklist gains Zen 5 Latency Under Load, Zen 5 Gaming Optimizations, and CPU Speculative Store Modes. |
+| `d5ae63d` | CI actions pinned to commit SHAs with a default-deny permission block and split least-privilege `build` / `release` jobs; `SECURITY.md` restored and linked from the issue templates; Scoop and WinGet manifests bumped to 1.4.2. |
+
+Verification for the hardening commits:
+
+```
+dotnet build -c Release   →  0 Warning(s), 0 Error(s)
+--selftest                →  1,507 passed, 0 failed
+```
+
+---
+
 ## Test growth
 
 | Stage | Tests |
@@ -428,7 +470,8 @@ Shipped as **1.1.0**: 971 assertions at release. The instruments behind the numb
 | After Wave 12 (latency triage) | **888** |
 | After Wave 13 (post-1.0.0 fixes, built as 1.1.0; first released in 1.2.0) | 971 |
 | After Wave 14 (catalogue, defaults, budgets, parking coupling, RSS alignment) | **1022** |
-| After the 1.4.0 pass (Balanced path, preset scope, class-1 power, leftovers) | **1438** |
+| After the 1.4.0 pass (Balanced path, preset scope, class-1 power, leftovers) | 1438 |
+| After Wave 15 (v1.4.1-v1.4.2 + LPE hardening, CI source build, triage, and row-density filter) | **1,599** |
 
 Every stage: `dotnet build -c Release` → **0 warnings, 0 errors**; `--selftest` → **0 failures**.
 

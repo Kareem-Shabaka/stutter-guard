@@ -752,6 +752,83 @@ public class ModulePageViewModel : PageViewModel
     public ObservableCollection<object> Items { get; } = new();
     public List<TweakRowViewModel> Rows { get; } = new();
 
+    /// <summary>
+    /// What the template lists: the same objects as <see cref="Items"/> while the filter is off, and
+    /// <see cref="Items"/> minus the rows that need nothing while it is on. A group header survives only
+    /// when a row beneath it survives, so no empty section header is left behind.
+    /// <para>
+    /// Strictly presentation. <see cref="Rows"/>, the ticks, <see cref="SelectionSummary"/> and every
+    /// apply/revert plan read the full list either way, so hiding a row can never change what a button
+    /// does or lose a selection.
+    /// </para>
+    /// </summary>
+    public ObservableCollection<object> VisibleItems { get; } = new();
+
+    private bool _showNeedsAttentionOnly;
+
+    /// <summary>
+    /// When true the list shows only the rows that still need something doing: not applied, drifted,
+    /// failed or not effective. View-only and never persisted, so it cannot change what a saved options
+    /// file means. Off by default, which is the whole list, exactly as before.
+    /// </summary>
+    public bool ShowNeedsAttentionOnly
+    {
+        get => _showNeedsAttentionOnly;
+        set
+        {
+            if (!Set(ref _showNeedsAttentionOnly, value)) return;
+            RebuildVisibleItems();
+        }
+    }
+
+    /// <summary>
+    /// True when this row still asks something of the user. Pending restart and applied are deliberately
+    /// excluded: the first is already done and waiting on a reboot, the second is what the filter hides.
+    /// </summary>
+    private static bool NeedsAttention(TweakRowViewModel row) =>
+        row.NeedsWork || row.Status == TweakStatus.NotEffective;
+
+    /// <summary>How many rows need attention right now. Read live, so a status refresh is reflected.</summary>
+    public int NeedsAttentionCount => Rows.Count(NeedsAttention);
+
+    /// <summary>True when the filter is on and nothing matches, so the template can say so.</summary>
+    public bool HasAttentionEmptyState => _showNeedsAttentionOnly && NeedsAttentionCount == 0;
+
+    /// <summary>The two labels the toggle switches between, each with the count behind it.</summary>
+    public string FilterSummary => _showNeedsAttentionOnly
+        ? $"Needs attention ({NeedsAttentionCount} of {Rows.Count})"
+        : $"Everything ({Rows.Count})";
+
+    /// <summary>
+    /// Rebuilds <see cref="VisibleItems"/> from <see cref="Items"/>. Called after a rebuild of the list,
+    /// on every toggle, and after a status refresh, because a row that was just applied is no longer
+    /// something the filter should show.
+    /// </summary>
+    private void RebuildVisibleItems()
+    {
+        VisibleItems.Clear();
+        GroupHeaderViewModel? pendingHeader = null;
+        foreach (var item in Items)
+        {
+            if (item is GroupHeaderViewModel header)
+            {
+                if (!_showNeedsAttentionOnly) VisibleItems.Add(header);
+                else pendingHeader = header;
+                continue;
+            }
+            if (_showNeedsAttentionOnly && item is TweakRowViewModel row && !NeedsAttention(row)) continue;
+            if (pendingHeader is not null)
+            {
+                VisibleItems.Add(pendingHeader);
+                pendingHeader = null;
+            }
+            VisibleItems.Add(item);
+        }
+        OnPropertyChanged(nameof(NeedsAttentionCount));
+        OnPropertyChanged(nameof(HasAttentionEmptyState));
+        OnPropertyChanged(nameof(FilterSummary));
+    }
+
     private object? _optionsPanel;
 
     public object? OptionsPanel
@@ -1026,6 +1103,7 @@ public class ModulePageViewModel : PageViewModel
             Rows.Add(row);
             Items.Add(row);
         }
+        RebuildVisibleItems();
     }
 
     public override async Task RefreshAsync()
@@ -1037,6 +1115,9 @@ public class ModulePageViewModel : PageViewModel
         _main.Ui.Post(() =>
         {
             foreach (var (row, state) in states) row.Update(state);
+            // A row that was just applied needs nothing any more, so the filtered list has to follow
+            // the status it is filtering on. The full list and the tick state are untouched.
+            RebuildVisibleItems();
             _main.OnRowsUpdated();
         });
     }

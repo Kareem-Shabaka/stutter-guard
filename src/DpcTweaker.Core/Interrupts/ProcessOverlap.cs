@@ -43,6 +43,19 @@ public static class ProcessOverlap
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetProcessAffinityMask(IntPtr process, out UIntPtr processMask, out UIntPtr systemMask);
 
+    /// <summary>
+    /// The only access this scan needs: enough to query the process, and nothing that could change it.
+    /// </summary>
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
     /// <summary>Every logical processor of the group: the mask a process with no restriction reports.</summary>
     public static ulong FullMask(int logicalCount)
     {
@@ -115,6 +128,35 @@ public static class ProcessOverlap
     /// <summary>Idle and System are kernel pseudo-processes: no user-mode tool can read their affinity.</summary>
     private static readonly int[] NeverReadable = { 0, 4 };
 
+    /// <summary>
+    /// Kernel anti-cheat clients. Their driver guards the user-mode service: a query handle can be
+    /// refused, can stall the game for a moment, and is exactly the shape a protection is built to
+    /// treat as tampering. Nothing about this scan needs those answers, so they are reported instead of
+    /// opened - counted with the processes Windows already shields, which is what they are from user
+    /// mode's point of view. Names are ProcessName (no ".exe"), compared case-insensitively.
+    /// </summary>
+    private static readonly HashSet<string> SkippedAntiCheatProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "vgc", "vgtray",                       // Riot Vanguard
+        "EasyAntiCheat", "EasyAntiCheat_EOS",  // Epic / Easy Anti-Cheat
+        "BEService", "BEDaisy",                // BattlEye
+        "FACEITService", "faceitclient",       // FACEIT AC
+        "PnkBstrA", "PnkBstrB",                // PunkBuster
+        "xhunter1",                            // XignCode3
+        "HoYoKProtect", "mhyprot2",            // HoYoverse / Genshin
+        "SGuard64", "SGuardSvc64",             // Tencent ACE (Delta Force, etc.)
+        "ACE-Tray",
+    };
+
+    /// <summary>True when this process name belongs to a kernel anti-cheat client.</summary>
+    public static bool IsAntiCheatProcess(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name.Trim();
+        if (trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) trimmed = trimmed[..^4];
+        return SkippedAntiCheatProcesses.Contains(trimmed);
+    }
+
     /// <summary>True when this process is running with administrative rights.</summary>
     public static bool IsElevated()
     {
@@ -126,6 +168,34 @@ public static class ProcessOverlap
         catch
         {
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Reads one process's affinity mask through a handle opened for exactly that.
+    /// <para>
+    /// Deliberately not <see cref="Process.Handle"/>: in this runtime that asks for PROCESS_ALL_ACCESS,
+    /// so a read-only report requested the right to write to, and to create a thread in, every process
+    /// it listed - and was then refused on other-account processes it could have read. The scan needs
+    /// PROCESS_QUERY_LIMITED_INFORMATION and nothing more, which Windows grants far more freely.
+    /// </para>
+    /// </summary>
+    /// <returns>False when the handle or the mask cannot be obtained: a refusal, not a fault.</returns>
+    public static bool TryReadAffinity(int pid, out ulong mask)
+    {
+        mask = 0;
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return false;
+        try
+        {
+            if (!GetProcessAffinityMask(h, out UIntPtr processMask, out _)) return false;
+            mask = (ulong)processMask;
+            return true;
+        }
+        finally
+        {
+            // Every path out of here - read, refusal, or an exception - closes the handle.
+            CloseHandle(h);
         }
     }
 
@@ -162,33 +232,66 @@ public static class ProcessOverlap
             return Array.Empty<OverlappingProcess>();
         }
 
-        foreach (var p in Process.GetProcesses())
+        // Taken once so disposal is deterministic. These Process objects are backed by process info and
+        // open no OS handle until one is asked for, so the only handle this scan owns is the one
+        // TryReadAffinity opens and closes per process. The outer finally disposes every object in the
+        // snapshot even when the loop leaves early; it is not a handle leak that it prevents but
+        // undisposed snapshot entries, each of which may still be holding a handle ProcessName opened.
+        var procs = Process.GetProcesses();
+        try
         {
-            try
+            foreach (var p in procs)
             {
-                if (!GetProcessAffinityMask(p.Handle, out UIntPtr mask, out _))
+                try
                 {
-                    // Idle and System, plus everything Windows protects from user mode (System-owned
-                    // services running protected, audiodg, Defender's components). Elevation does not
-                    // change these, so they are counted apart from the ones a refusal actually explains.
-                    bool shielded = NeverReadable.Contains(p.Id) || p.SessionId == 0;
+                    string name = SafeName(p);
+
+                    // Before any handle exists: a kernel anti-cheat client is counted, never opened.
+                    // Protected is true because the refusal is the protection's design, not a missing
+                    // privilege the user could grant by running as administrator.
+                    if (IsAntiCheatProcess(name))
+                    {
+                        protectedCount++;
+                        unreadable++;
+                        blind.Add(new UnreadableProcess(p.Id, name, Protected: true));
+                        continue;
+                    }
+
+                    // Least privilege: OpenProcess with query-only rights, not Process.Handle, which
+                    // asks for PROCESS_ALL_ACCESS on every process in the list.
+                    if (!TryReadAffinity(p.Id, out ulong mask))
+                    {
+                        // Idle and System, plus everything Windows protects from user mode (System-owned
+                        // services running protected, audiodg, Defender's components). Elevation does not
+                        // change these, so they are counted apart from the ones a refusal actually explains.
+                        bool shielded = IsShielded(p);
+                        if (shielded) protectedCount++;
+                        unreadable++;
+                        blind.Add(new UnreadableProcess(p.Id, name, shielded));
+                        continue;
+                    }
+                    rows.Add((p.Id, name, mask));
+                }
+                catch
+                {
+                    bool shielded = IsShielded(p);
                     if (shielded) protectedCount++;
                     unreadable++;
                     blind.Add(new UnreadableProcess(p.Id, SafeName(p), shielded));
-                    continue;
                 }
-                rows.Add((p.Id, p.ProcessName, (ulong)mask));
+                finally
+                {
+                    // Released per iteration, so the scan never holds more than one at a time.
+                    p.Dispose();
+                }
             }
-            catch
+        }
+        finally
+        {
+            // Dispose is idempotent, so this only does work for entries the loop never reached.
+            foreach (var p in procs)
             {
-                bool shielded = NeverReadable.Contains(p.Id) || p.SessionId == 0;
-                if (shielded) protectedCount++;
-                unreadable++;
-                blind.Add(new UnreadableProcess(p.Id, SafeName(p), shielded));
-            }
-            finally
-            {
-                p.Dispose();
+                try { p.Dispose(); } catch { }
             }
         }
 
@@ -203,5 +306,22 @@ public static class ProcessOverlap
     private static string SafeName(Process p)
     {
         try { return p.ProcessName; } catch { return "pid " + p.Id; }
+    }
+
+    /// <summary>
+    /// True when Windows shields this process from user mode: Idle and System always, and the
+    /// protected-light processes that live in session 0.
+    /// <para>
+    /// SessionId opens its own handle, so it throws on a process that exited between the snapshot and
+    /// this call. Answering "not shielded" there is what stops a dying process from turning one report
+    /// entry into an exception - and it matters most from inside a catch block, where a throw is not
+    /// caught by that block and would abort the whole scan.
+    /// </para>
+    /// </summary>
+    private static bool IsShielded(Process p)
+    {
+        if (NeverReadable.Contains(p.Id)) return true;
+        try { return p.SessionId == 0; }
+        catch { return false; }
     }
 }

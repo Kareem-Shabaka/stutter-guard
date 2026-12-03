@@ -84,6 +84,11 @@ public sealed class Journal
     public Journal(string file)
     {
         _file = file;
+        // Read side of the reparse guard: the journal decides what gets reverted, so a link planted at
+        // its name (or at the folder holding it) must never be followed silently.
+        string full = Path.GetFullPath(file);
+        DataDirSecurity.EnsureNotReparsePoint(full, "journal.json");
+        DataDirSecurity.EnsureNotReparsePoint(Path.GetDirectoryName(full) ?? full, "The journal folder");
         _data = Load(file, out bool degraded);
         IsDegraded = degraded;
     }
@@ -223,7 +228,10 @@ public sealed class Journal
                 throw new InvalidOperationException(
                     "Journal is in degraded protection mode: it couldn't be read at startup, so it won't be " +
                     "overwritten. Restore from the .broken copy or call RecoverDegraded() first.");
-            Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
+            // Write side: the folder is created through the hardened path (reparse check + ACL), and an
+            // existing journal.json that is a link is refused rather than written through.
+            DataDirSecurity.EnsureHardenedDataDir(Path.GetDirectoryName(_file)!);
+            DataDirSecurity.EnsureNotReparsePoint(_file, "journal.json");
             string json = JsonSerializer.Serialize(_data, JsonOpts);
             string tmp = _file + ".tmp";
             // Flush to physical disk before the rename. This file IS the write-ahead record, so the

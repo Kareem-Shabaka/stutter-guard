@@ -615,6 +615,15 @@
                 <StackPanel Grid.Row="0">
                     <TextBlock Text="{Binding Title}" Style="{StaticResource PageTitle}" />
                     <TextBlock Text="{Binding Description}" Style="{StaticResource Secondary}" Margin="0,0,0,12" />
+                    <!-- Row density, view only: hides what is already done so the list can be scanned for
+                         what still needs the user. Nothing on the PC changes and no tick is touched. -->
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                        <CheckBox Content="Needs attention only" VerticalAlignment="Center"
+                                  IsChecked="{Binding ShowNeedsAttentionOnly}"
+                                  ToolTip="Lists only the rows this tab can still change: not applied, drifted, failed or not effective. Ticks, Select all and Apply selected are unaffected." />
+                        <TextBlock Text="{Binding FilterSummary}" Style="{StaticResource Secondary}"
+                                   VerticalAlignment="Center" Margin="12,0,0,0" />
+                    </StackPanel>
                 </StackPanel>
 
                 <!-- Rows first or options first, per page, as two bound Grid rows: the order is
@@ -630,7 +639,12 @@
                         </Grid.RowDefinitions>
                         <ContentControl Grid.Row="{Binding OptionsRow}" Content="{Binding OptionsPanel}"
                                         Visibility="{Binding HasOptions, Converter={StaticResource BoolToVis}}" />
-                        <ItemsControl Grid.Row="{Binding RowsRow}" ItemsSource="{Binding Items}" />
+                        <ItemsControl Grid.Row="{Binding RowsRow}" ItemsSource="{Binding VisibleItems}" />
+                        <!-- In the rows' own place, so the page says why the list is empty instead of
+                             looking broken when the filter is on and nothing matches. -->
+                        <TextBlock Grid.Row="{Binding RowsRow}" Text="Nothing needs attention on this tab."
+                                   Style="{StaticResource Secondary}" Margin="0,4,0,0"
+                                   Visibility="{Binding HasAttentionEmptyState, Converter={StaticResource BoolToVis}}" />
                     </Grid>
                 </ScrollViewer>
 

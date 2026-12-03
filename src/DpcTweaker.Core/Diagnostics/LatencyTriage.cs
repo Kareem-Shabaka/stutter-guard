@@ -47,8 +47,24 @@ public static class LatencyTriage
     public const int DisplayCountWarning = 3;
 
     /// <summary>
+    /// A sustained rate of pages read from disk to resolve hard page faults that is worth naming.
+    /// <para>
+    /// The two readings this project has from its own machine are about 0.31 pages/sec idle and about 78
+    /// pages/sec during the startup churn that carried an 803.89 us DPC (docs/MEASUREMENT.md). A threshold
+    /// of 20 therefore sits between a quiet desktop and a machine reading its own binaries back from disk,
+    /// so it takes a sustained rate rather than one spike to cross it.
+    /// </para>
+    /// </summary>
+    public const double HardPageFaultWarning = 20.0;
+
+    /// <summary>
     /// Pure rule engine, so every branch is testable without a display array or a live counter.
     /// </summary>
+    /// <param name="hardPageFaultsPerSec">
+    /// Windows' Pages Input/sec over the same sample as the DPC counters, or null when the counter could not
+    /// be read. A missing counter stays missing rather than becoming a zero, because a silent zero would
+    /// read as a quiet machine and this is exactly the figure nothing else on the screen would show.
+    /// </param>
     public static IReadOnlyList<TriageFinding> Scan(
         IReadOnlyList<DisplayInfo>? displays = null,
         IReadOnlyList<CpuRates>? rates = null,
@@ -58,7 +74,8 @@ public static class LatencyTriage
         IReadOnlyDictionary<int, IReadOnlyList<string>>? devicesByCpu = null,
         int protectedProcesses = 0,
         IReadOnlyList<DpcTweaker.Core.Interrupts.UnreadableProcess>? unreadableNames = null,
-        bool elevated = false)
+        bool elevated = false,
+        double? hardPageFaultsPerSec = null)
     {
         var findings = new List<TriageFinding>();
         var active = (displays ?? Array.Empty<DisplayInfo>()).Where(d => d.RefreshHz > 0).ToList();
@@ -106,6 +123,30 @@ public static class LatencyTriage
                     "it is worth knowing when you read the numbers.",
                     false));
             }
+        }
+
+        // ---- 2. hard page faults: memory pressure, not interrupt placement ----
+        // Windows' Pages Input/sec is the rate at which pages are read from disk to resolve hard page
+        // faults, so it measures threads waiting on storage rather than on a device's interrupt. A
+        // non-finite rate is refused rather than compared: an infinity or a NaN is not a measurement,
+        // and comparing an infinity to the threshold would otherwise manufacture a finding.
+        if (hardPageFaultsPerSec is { } pagesPerSec && double.IsFinite(pagesPerSec) &&
+            pagesPerSec >= HardPageFaultWarning)
+        {
+            findings.Add(new TriageFinding(
+                TriageSeverity.Medium,
+                $"Hard page faults: {pagesPerSec:0.0} pages/sec read from disk",
+                "Pages Input/sec is Windows' count of the pages read from disk to resolve hard page faults, " +
+                "measured here over the same sample as the DPC counters. A hard fault blocks the thread that " +
+                "took it until the page arrives, so when that thread is a driver working inside its own DPC " +
+                "or ISR, the wait is counted in the kernel time this screen reports.",
+                "The cause is memory pressure, storage paging or a driver faulting its own working set in - " +
+                "not where an interrupt handler runs. Affinity decides which core a handler runs on and " +
+                "never how long that handler, or a hard page fault it waits for, takes. No interrupt " +
+                "placement or power setting this app applies moves this figure.\n\n" +
+                "Why it is worth knowing: a machine reading its own binaries back from disk produces costs " +
+                "that read like a slow driver and are not one.",
+                false));
         }
 
         // ---- 3. DPCs landing on the cores the plan tries to keep clean ----
