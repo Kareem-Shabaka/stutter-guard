@@ -333,7 +333,8 @@ docs/                  measurement method, architecture, release notes
 
 ## Releases
 
-- [v1.4.2](docs/releases/RELEASE_NOTES_v1.4.2.md) - current
+- [v1.4.3](docs/releases/RELEASE_NOTES_v1.4.3.md) - current
+- [v1.4.2](docs/releases/RELEASE_NOTES_v1.4.2.md)
 - [v1.4.1](docs/releases/RELEASE_NOTES_v1.4.1.md)
 - [v1.4.0](docs/releases/RELEASE_NOTES_v1.4.0.md) - superseded (see 1.4.1)
 - [v1.3.0](docs/releases/RELEASE_NOTES_v1.3.0.md)
