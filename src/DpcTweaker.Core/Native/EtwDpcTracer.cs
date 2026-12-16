@@ -10,8 +10,9 @@ namespace DpcTweaker.Core.Native;
 /// subtract kernel work from its own window.
 /// </summary>
 /// <param name="SamplesDropped">
-/// Samples seen after the retention cap was reached. Non-zero means the summary is complete but the raw
-/// list is not, and a caller that needs every sample should say so rather than assume otherwise.
+/// Samples seen after the retention cap was reached. The summary is built from the retained samples, so a
+/// non-zero value means both it and <c>Samples</c> describe the retained window rather than the whole
+/// trace. A caller that needs full coverage must check this, not assume it.
 /// </param>
 public sealed record EtwTraceCapture(
     EtwTraceSummary Summary,

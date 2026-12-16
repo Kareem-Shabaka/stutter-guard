@@ -483,7 +483,8 @@ public sealed class HomePageViewModel : PageViewModel
                           budgetText;
             if (capture.SamplesDropped > 0)
                 summaryText += " " + capture.SamplesDropped.ToString("N0", CultureInfo.CurrentCulture) +
-                               " samples past the retention cap were dropped; the per-driver totals are still complete.";
+                               " samples past the retention cap were dropped; every figure here, the per-driver " +
+                               "totals included, counts only the samples that were retained.";
         }
 
         string statusText;
