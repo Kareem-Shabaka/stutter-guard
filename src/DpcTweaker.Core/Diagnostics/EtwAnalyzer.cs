@@ -334,7 +334,8 @@ public static class EtwAnalyzer
     /// benchmark can subtract kernel time from its own measurements without double counting or crediting
     /// work that finished first. HadExternalEvent is the question a caller cannot answer from the total
     /// alone: an event that touches the window only at its edge contributes no microseconds but did
-    /// still run on that core.
+    /// still run on that core. Overlapping samples on the same CPU are merged, so a tick of window
+    /// time stolen by nested ISR and DPC work is counted once.
     /// </para>
     /// </summary>
     public static (double TotalOverlapUs, bool HadExternalEvent) OverlapSummary(
@@ -343,18 +344,39 @@ public static class EtwAnalyzer
         if (cpuSamples is null || cpuSamples.Count == 0) return (0, false);
         if (qpcFrequency <= 0 || windowEndQpc <= windowStartQpc) return (0, false);
 
-        long ticks = 0;
-        bool overlapped = false;
+        // Clip each sample to the window, then merge overlaps so nested ISR/DPC work cannot be
+        // counted twice. Each tick of window time is attributed at most once.
+        var clipped = new List<(long Start, long End)>(cpuSamples.Count);
         foreach (EtwSample sample in cpuSamples)
         {
             long start = Math.Max(sample.StartQpc, windowStartQpc);
             long end = Math.Min(sample.EndQpc, windowEndQpc);
             if (end <= start) continue;
-            ticks += end - start;
-            overlapped = true;
+            clipped.Add((start, end));
         }
+        if (clipped.Count == 0) return (0, false);
 
-        return (ticks * 1_000_000.0 / qpcFrequency, overlapped);
+        clipped.Sort((a, b) => a.Start.CompareTo(b.Start));
+        long ticks = 0;
+        long curStart = clipped[0].Start;
+        long curEnd = clipped[0].End;
+        for (int i = 1; i < clipped.Count; i++)
+        {
+            (long start, long end) = clipped[i];
+            if (start <= curEnd)
+            {
+                if (end > curEnd) curEnd = end;
+            }
+            else
+            {
+                ticks += curEnd - curStart;
+                curStart = start;
+                curEnd = end;
+            }
+        }
+        ticks += curEnd - curStart;
+
+        return (ticks * 1_000_000.0 / qpcFrequency, true);
     }
 
     /// <summary>
