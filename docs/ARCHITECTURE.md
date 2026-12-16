@@ -18,10 +18,12 @@ src/DpcTweaker.Core/     no UI. The engine, the journal, the catalog, the interr
   Tweaks/*.cs            the catalog; each tweak declares evidence, cost, risk and revert
   Detection/*.cs         topology, PCI and PnP nodes, displays, services, scheduled tasks
   Catalog/DriverAuditor  driver version comparison against known-bad releases
+  Native/EtwDpcTracer.cs    live kernel ETW session: per-CPU ISR and DPC durations, attributed to a driver
   Diagnostics/LatencyTriage.cs    findings, each stated against a budget with its cost
+  Diagnostics/EtwAnalyzer.cs    pure ETW sample analysis: payload parsing, driver attribution, per-driver and per-CPU totals
 src/DpcTweaker.UI/       view models, page composition, row behaviour. No XAML.
 src/DpcTweaker.App/      WPF shell: one window, one template per page type, styles.
-tests/DpcTweaker.SelfTest/  dependency-free executable, 1,438 assertions
+tests/DpcTweaker.SelfTest/  dependency-free executable, 1,734 assertions
 tools/                   the measurement instruments behind the published numbers
 docs/                    this file, the measurement method, release notes
 ```
