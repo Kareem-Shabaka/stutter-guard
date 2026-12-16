@@ -283,12 +283,6 @@ public sealed class HomePageViewModel : PageViewModel
     /// </summary>
     private const int EtwTraceSeconds = 30;
 
-    /// <summary>
-    /// ERROR_CTX_CLOSE_PENDING: what ProcessTrace returns when the session is stopped from another
-    /// thread. It is the normal result of a deliberate stop, so it is not reported as a failure.
-    /// </summary>
-    private const uint ErrorCtxClosePending = 7005;
-
     private CancellationTokenSource? _etwCts;
     private bool _runningEtwTrace;
     private string _etwStatus = "";
@@ -419,7 +413,7 @@ public sealed class HomePageViewModel : PageViewModel
     private void ApplyEtwCapture(EtwTraceCapture capture, bool stoppedEarly)
     {
         uint status = capture.ProcessTraceStatus;
-        bool cleanStop = status == 0 || status == ErrorCtxClosePending;
+        bool cleanStop = status == 0 || status == EtwDpcTracer.ErrorCtxClosePending;
         double seconds = capture.Summary.ElapsedSeconds;
 
         if (stoppedEarly && seconds < 1.0)

@@ -176,12 +176,6 @@ public static class CoreBenchmark
     private const int THREAD_PRIORITY_NORMAL = 0;
     private const int THREAD_PRIORITY_TIME_CRITICAL = 15;
 
-    /// <summary>
-    /// ERROR_CTX_CLOSE_PENDING (7000): ProcessTrace's normal return when another thread closes the
-    /// session it is consuming. It is a clean stop, not a failed trace.
-    /// </summary>
-    private const uint ErrorCtxClosePending = 7000;
-
     private static ulong _sink;
 
     /// <summary>The first thread of every physical core in processor group 0.</summary>
@@ -367,7 +361,7 @@ public static class CoreBenchmark
             try
             {
                 EtwTraceCapture capture = etw.StopAndSummarize();
-                bool clean = (capture.ProcessTraceStatus == 0 || capture.ProcessTraceStatus == ErrorCtxClosePending)
+                bool clean = (capture.ProcessTraceStatus == 0 || capture.ProcessTraceStatus == EtwDpcTracer.ErrorCtxClosePending)
                              && capture.SamplesDropped == 0;
                 if (clean)
                 {

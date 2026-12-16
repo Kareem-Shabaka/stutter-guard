@@ -82,6 +82,13 @@ public sealed class EtwDpcTracer : IDisposable
     /// <summary>Verified x64 size of EVENT_RECORD.</summary>
     public const int EventRecordSize = 112;
 
+    /// <summary>
+    /// ERROR_CTX_CLOSE_PENDING, what ProcessTrace returns when another thread stops the session it is
+    /// consuming: a close is pending, so it is a clean stop and not a failed trace.
+    /// winerror.h: <c>#define ERROR_CTX_CLOSE_PENDING          7007L</c>
+    /// </summary>
+    public const uint ErrorCtxClosePending = 7007;
+
     private const uint EventTraceRealTimeMode = 0x00000100;
     private const uint EventTraceSystemLoggerMode = 0x02000000;
 
