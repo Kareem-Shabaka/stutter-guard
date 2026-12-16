@@ -453,6 +453,61 @@ dotnet build -c Release   →  0 Warning(s), 0 Error(s)
 
 ---
 
+## Wave 16 - kernel ETW ISR/DPC tracing
+
+Three feature commits added a native kernel ETW ISR/DPC tracer with a pure analyzer, wired its
+measurements into the core benchmark and affinity planner, and added an on-demand 30 s driver
+latency trace card on Home.
+
+| Commit | Change | Where |
+|---|---|---|
+| `0bdce1f` | `feat(etw)`: zero-dependency native kernel ETW ISR/DPC tracer and analyzer | `src/DpcTweaker.Core/Native/EtwDpcTracer.cs`, `src/DpcTweaker.Core/Diagnostics/EtwAnalyzer.cs` |
+| `5e7a452` | `feat(benchmark,planner)`: ETW stolen-time/wake de-contamination and unmovable-load penalty | `src/DpcTweaker.Core/Interrupts/CoreBenchmark.cs`, `src/DpcTweaker.Core/Interrupts/AffinityPlanner.cs` |
+| `6be47d7` | `feat(ui)`: on-demand 30s ETW driver latency trace card on Home | `src/DpcTweaker.UI/Pages.cs`, `src/DpcTweaker.App/MainWindow.xaml` |
+
+### Tracer and analyzer (`0bdce1f`)
+
+| Change | Where |
+| :--- | :--- |
+| `EtwDpcTracer`: private real-time kernel logger session `StutterGuardDpcTrace` (PerfInfo provider, DPC and interrupt flags, raw QPC timestamps, 500,000-sample retention cap); fails closed with a reason on non-Windows, 32-bit, no elevation, layout mismatch or refused session | `src/DpcTweaker.Core/Native/EtwDpcTracer.cs` |
+| `EtwAnalyzer`: PerfInfo payload parsing for ThreadDPC (66), ISR (67), DPC (68) and TimerDPC (69); module-range driver resolution; Movable/Unmovable/Unknown classification; per-driver and per-CPU summaries; exact QPC interval overlap; module-table parsing | `src/DpcTweaker.Core/Diagnostics/EtwAnalyzer.cs` |
+| Budgets read from `LatencyTriage` (100 us per DPC, 25 us per ISR); x64 structure sizes asserted in tests | `src/DpcTweaker.Core/Native/EtwDpcTracer.cs`, `tests/DpcTweaker.SelfTest/Program.cs` |
+
+### Benchmark and planner (`5e7a452`)
+
+- `CoreBenchmark` starts the kernel trace around a run when it can and keeps the QPC window of each
+  core's best speed run and every 1 ms wake sample. Exact ISR/DPC overlap becomes `EtwStolenSpeedUs`;
+  wake samples overlapped by an ISR or DPC are excluded (`ContaminatedWakeSamples`) unless that leaves
+  fewer than five samples or less than 20% of them; sustained unmovable kernel time per core is stored
+  as `UnmovableDpcUsPerSec`.
+- `AdjustSpeedMs` subtracts the exact ETW overlap first, under the same 50% ceiling as before, and falls
+  back to the `IsrPercent + DpcPercent` estimate when no ETW figure is present.
+- `BenchResult` gains `EtwUsed` and `EtwNote`; a trace that fails or drops samples leaves the
+  counter-based numbers untouched, and the stored summary appends `, ETW-cleaned` when `EtwUsed` is
+  true. Legacy v2 results load with `EtwUsed` false and the ETW fields null; a future schema version is
+  still rejected.
+- `AffinityPlanner` scores speed through `AdjustSpeedMs` and adds a 0.15-weighted unmovable-load penalty
+  when `EtwUsed` is true and a core carries `UnmovableDpcUsPerSec`; the core detail names sustained
+  unmovable load above 10 us/s.
+
+### Home trace card (`6be47d7`)
+
+- A **Driver latency trace (ETW)** card on Home with **Start 30 s trace** and **Stop**. The capture is a
+  fixed 30 s and runs only while started; no timer, startup hook or retry.
+- Results table shows up to 15 drivers, worst max DPC first: Driver, Mobility, Max DPC, P99 DPC,
+  Max ISR, Count, CPUs. A row is flagged when a single DPC or ISR exceeds the 100 us / 25 us budgets.
+- A refused start, a bad `ProcessTrace` return or an empty trace is stated as a failed or empty trace,
+  never as a clean result.
+
+### Verification
+
+```
+dotnet build -c Release   ->  0 Warning(s), 0 Error(s)
+--selftest                ->  1,734 passed, 0 failed
+```
+
+---
+
 ## Test growth
 
 | Stage | Tests |
@@ -472,6 +527,7 @@ dotnet build -c Release   →  0 Warning(s), 0 Error(s)
 | After Wave 14 (catalogue, defaults, budgets, parking coupling, RSS alignment) | **1022** |
 | After the 1.4.0 pass (Balanced path, preset scope, class-1 power, leftovers) | 1438 |
 | After Wave 15 (v1.4.1-v1.4.2 + LPE hardening, CI source build, triage, and row-density filter) | **1,599** |
+| After Wave 16 (kernel ETW tracer, benchmark/planner integration, Home trace card) | **1,734** |
 
 Every stage: `dotnet build -c Release` → **0 warnings, 0 errors**; `--selftest` → **0 failures**.
 
