@@ -5184,6 +5184,50 @@ Console.WriteLine("Triage: names the costs that interrupt pinning cannot remove"
         try { Directory.Delete(tdir, true); } catch { }
     }
 }
+// ================================================================ GH1: the sample window and what an empty result means
+
+Console.WriteLine("GH1: the check samples one window, and an empty result names that window instead of claiming a clean machine");
+{
+    // ---- the window ----
+    // Issue #6 (v1.4.3, 9800X3D): at idle the check answered "nothing", then named DPC work on the game
+    // cores on the next press. One second is a single sample of an intermittent phenomenon - the burst
+    // either lands inside it or it does not - so the window is what makes the answer repeatable, and it
+    // must not drift back down to a single second.
+    var window = TweakEngine.TriageSampleWindow;
+    Check("GH1. the check samples at least three seconds, so one press is not a coin flip",
+        window >= TimeSpan.FromSeconds(3), window.TotalSeconds.ToString("0.###") + " s");
+    Check("GH1. ...and stays short enough that the button does not feel slow",
+        window <= TimeSpan.FromSeconds(5), window.TotalSeconds.ToString("0.###") + " s");
+
+    // ---- the empty result ----
+    // A quiet desktop is a valid answer, not a failed scan, so the line states what was measured rather
+    // than asserting the machine has no costs. Naming the window is the part that makes that honest.
+    string idle = HomePageViewModel.DescribeTriage(Array.Empty<TriageFinding>(), window);
+    Check("GH1. an empty result names the window it measured",
+        idle.Contains("3-second sample", StringComparison.Ordinal), idle);
+    Check("GH1. ...says an idle machine has nothing to find",
+        idle.Contains("idle machine", StringComparison.Ordinal), idle);
+    Check("GH1. ...does not read as a scan that found the machine clean",
+        !idle.Contains("Nothing found that would cost", StringComparison.Ordinal), idle);
+    Check("GH1. ...and points at re-checking while the stutter happens",
+        idle.Contains("again while the stutter is happening", StringComparison.Ordinal), idle);
+
+    // ---- normal case: findings still report a count ----
+    var one = new[] { new TriageFinding(TriageSeverity.Info, "t", "d", "g", false) };
+    string found = HomePageViewModel.DescribeTriage(one, window);
+    Check("GH1. one finding is reported as a count, not as an empty result",
+        found.StartsWith("1 cost(s) found", StringComparison.Ordinal), found);
+
+    // ---- hostile / boundary: a zero or negative window must not throw or read as "0-second sample" ----
+    foreach (var bad in new[] { TimeSpan.Zero, TimeSpan.FromMilliseconds(-5), TimeSpan.FromSeconds(1) })
+    {
+        string text = "";
+        bool threw = false;
+        try { text = HomePageViewModel.DescribeTriage(Array.Empty<TriageFinding>(), bad); } catch { threw = true; }
+        Check($"GH1. a {bad.TotalMilliseconds:0.###} ms window never throws and never reads as a zero-second sample",
+            !threw && text.Contains("one-second sample", StringComparison.Ordinal), threw ? "threw" : text);
+    }
+}
 // ================================================================ R6: hard page faults, R2: Zen 5 BIOS knobs
 
 Console.WriteLine("R6: a sustained hard page fault rate is named, and not as something affinity moves");
