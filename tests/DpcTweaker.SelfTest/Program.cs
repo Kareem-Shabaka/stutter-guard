@@ -1603,6 +1603,81 @@ Console.WriteLine("Wave 1 (F2.1 / F2.3 / F2.4): write-ahead journal, lockstep un
     }
 }
 
+Console.WriteLine("SG-E-03: a two-value tweak that fails after its first write keeps what undo needs");
+{
+    string dir = Path.Combine(Path.GetTempPath(), "dpc-two-value-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string savedDir = Paths.DataDir;
+    Paths.DataDir = dir;
+    try
+    {
+        const string kernel = @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
+        const string undoKernel = "Registry::HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel";
+
+        var j = new Journal(Path.Combine(dir, "journal.json"));
+        var profile = new SystemProfile
+        {
+            Windows = new WindowsInfo("Windows 11 Pro", "26H2", 26300, 9711, "Professional"),
+            CpuName = "Test CPU", CpuVendor = "AMD",
+            Cpu = Topo(Enumerable.Range(0, 4).Select(c => (new[] { c * 2, c * 2 + 1 }, (byte)0)), new[] { (0xFFUL, 32u << 20) }),
+            FormFactor = FormFactor.Desktop, FormFactorEvidence = "",
+            Gpus = Array.Empty<GpuInfo>(),
+            Security = new SecurityInfo(0, false, false),
+            Software = new SoftwareInfo(),
+        };
+        // The engine is what runs the transaction and points SidecarWriter at the real undo-all.ps1
+        // writer, so the lockstep between journal.json and the script is part of what is checked here.
+        var engine = new TweakEngine(profile, j);
+
+        // ---- (1) value 1 lands, value 2 throws: the gap this closes ----
+        var failing = new FakeTwoValueTweak(j, "t.two.fail", kernel, "A", "B") { FailOnSecondValue = true };
+        var failed = engine.Apply(new[] { failing });
+        Check("a two-value tweak that fails on its second value reports the error", failed.Count == 1 && !failed[0].Ok);
+        Check("only the first value reached the system", failing.Written.SequenceEqual(new[] { "A" }),
+            string.Join(",", failing.Written));
+        var keptFail = j.OriginalsFor("t.two.fail");
+        Check("the journal keeps the before-state of the value that DID change",
+            keptFail.Count == 1 && keptFail[0].Target == kernel + "|A",
+            string.Join(",", keptFail.Select(o => o.Target)));
+        Check("the kept record still holds the original value", keptFail.Count == 1 && keptFail[0].Data == "1");
+        Check("the record of the value that was never written is dropped as a phantom",
+            !j.OriginalsFor("t.two.fail").Any(o => o.Target == kernel + "|B"));
+        Check("the kept record is durable, not just in memory",
+            new Journal(Path.Combine(dir, "journal.json")).OriginalsFor("t.two.fail").Count == 1);
+        Check("the failed tweak is not marked applied", !j.IsApplied("t.two.fail"));
+
+        string undoFail = File.ReadAllText(Paths.UndoAllScript);
+        Check("undo-all.ps1 can still put the changed value back",
+            undoFail.Contains($"RegSet '{undoKernel}' 'A' 'DWord' 1"), undoFail);
+        Check("undo-all.ps1 says nothing about the value that was never written",
+            !undoFail.Contains("'B' 'DWord' 1"), undoFail);
+
+        // ---- (2) the happy path of the same tweak is unchanged ----
+        var happy = new FakeTwoValueTweak(j, "t.two.ok", kernel, "C", "D");
+        var applied = engine.Apply(new[] { happy });
+        Check("the two-value tweak applies", applied.Count == 1 && applied[0].Ok, applied[0].Error ?? "");
+        Check("both values reached the system", happy.Written.SequenceEqual(new[] { "C", "D" }), string.Join(",", happy.Written));
+        var keptOk = j.OriginalsFor("t.two.ok");
+        Check("both before-states are recorded", keptOk.Count == 2,
+            string.Join(",", keptOk.Select(o => o.Target)));
+        Check("the tweak is marked applied", j.IsApplied("t.two.ok"));
+
+        // ---- (3) undo-all.ps1 round-trip: the script reverses both values ----
+        string undoOk = File.ReadAllText(Paths.UndoAllScript);
+        Check("undo-all.ps1 reverses both values", 
+            undoOk.Contains($"RegSet '{undoKernel}' 'C' 'DWord' 1") && undoOk.Contains($"RegSet '{undoKernel}' 'D' 'DWord' 1"), undoOk);
+        Check("the failed tweak's value is still in the script alongside them",
+            undoOk.Contains($"RegSet '{undoKernel}' 'A' 'DWord' 1"), undoOk);
+        Check("the recorded pair survives a reload",
+            new Journal(Path.Combine(dir, "journal.json")).OriginalsFor("t.two.ok").Count == 2);
+    }
+    finally
+    {
+        Paths.DataDir = savedDir;
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
+
 Console.WriteLine("Wave 1 (F2.5 / F2.6 / F2.7 / F2.8 / F2.9)");
 {
     string dataDir = Path.Combine(Path.GetTempPath(), "dpc-misc-" + Guid.NewGuid().ToString("N"));
@@ -6648,6 +6723,50 @@ internal sealed class FakeDriftTweak : TweakBase
         ctx.Journal.RecordOriginal(Info.Id, "reg", _key, true, "DWord", "0");
         if (FailOnApply) throw new InvalidOperationException("simulated failure");
         Matches = true;
+    }
+}
+
+/// <summary>
+/// A tweak with two registry values in one key: the shape AffinityTweak has (DevicePolicy, then
+/// AssignmentSetOverride) and RssTweak has (up to five keywords). Each write follows RegWrite.Set
+/// exactly - record the before-state, make the write, tell the journal it landed - but the write only
+/// touches a field, so "the second value throws after the first one landed" can be injected without
+/// going near a real registry key.
+/// </summary>
+internal sealed class FakeTwoValueTweak : TweakBase
+{
+    private readonly string _key;
+    private readonly string _first;
+    private readonly string _second;
+
+    public FakeTwoValueTweak(Journal journal, string id, string key, string first, string second)
+        : base(new TweakInfo { Id = id, Module = "Test", Title = "Fake " + id, NeedsReboot = false }, journal)
+    {
+        _key = key;
+        _first = first;
+        _second = second;
+    }
+
+    /// <summary>The values whose write actually ran, in order.</summary>
+    public List<string> Written { get; } = new();
+
+    public bool FailOnSecondValue { get; init; }
+
+    protected override Probe Read() => new(true, "tuned", "tuned");
+
+    public override void Apply(TweakContext ctx)
+    {
+        Write(ctx, _first);
+        if (FailOnSecondValue) throw new InvalidOperationException("simulated failure after the first value");
+        Write(ctx, _second);
+    }
+
+    /// <summary>RegWrite.Set's order and its target format, in one place.</summary>
+    private void Write(TweakContext ctx, string name)
+    {
+        ctx.Journal.RecordOriginal(Info.Id, "reg", _key + "|" + name, true, "DWord", "1");
+        Written.Add(name);                       // the write reached the system
+        ctx.Journal.MarkWritten(Info.Id, "reg", _key + "|" + name);
     }
 }
 
