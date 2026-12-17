@@ -169,9 +169,11 @@ public static class JournalTargetValidator
             case nameof(Microsoft.Win32.RegistryValueKind.Binary):
                 return IsEvenHex(data);
             case nameof(Microsoft.Win32.RegistryValueKind.None):
-                // Old journals may carry non-hex REG_NONE text; RegValue.Deserialize tolerates it and
-                // the script quotes it. Only an odd-length hex-looking value would be ambiguous.
-                return data.Length == 0 || !data.All(Uri.IsHexDigit) || IsEvenHex(data);
+                // REG_NONE is recorded as even-length hex of its raw bytes (empty = zero-length value),
+                // and both RegistryKey.SetValue and the undo script turn that hex into bytes. A non-hex
+                // or odd-length record cannot be converted, so refuse it here instead of letting the
+                // restorer or script builder throw on it.
+                return IsEvenHex(data);
             case nameof(Microsoft.Win32.RegistryValueKind.MultiString):
                 // Both the current JSON array and the legacy newline form are read by RegValue; the
                 // script quotes every element, so the only requirement is that it parses.

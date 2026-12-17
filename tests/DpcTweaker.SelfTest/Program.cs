@@ -1991,6 +1991,97 @@ Console.WriteLine("Wave 4 (#8/#13/#16): restore-point journaling, bounded backup
     }
 }
 
+Console.WriteLine("SG-E-05: REG_NONE hostile journal data is refused without throwing");
+{
+    string dir = Path.Combine(Path.GetTempPath(), "sg-regnone-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string savedDir = Paths.DataDir;
+    Paths.DataDir = dir;
+    try
+    {
+        const string regKey = @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
+        string nonHexTarget = regKey + "|RegNoneNonHex";
+        string nullTarget = regKey + "|RegNoneNull";
+        string emptyTarget = regKey + "|RegNoneEmpty";
+        string hexTarget = regKey + "|RegNoneHex";
+
+        Check("REG_NONE non-hex data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "None", "nothex"));
+        Check("REG_NONE odd-length hex data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "None", "ABC"));
+        Check("REG_NONE null data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "None", null));
+        Check("REG_NONE even-length hex data is accepted",
+            JournalTargetValidator.IsAllowedData("reg", "None", "DEADBEEF"));
+        Check("REG_NONE empty data is accepted as the zero-length value",
+            JournalTargetValidator.IsAllowedData("reg", "None", ""));
+
+        bool restoredNonHexRefused = false;
+        try
+        {
+            JournalRestorer.Restore(new JournalEntry
+            {
+                Kind = "reg", Target = nonHexTarget, Existed = true, ValueKind = "None", Data = "nothex",
+            }, dir);
+        }
+        catch (InvalidOperationException) { restoredNonHexRefused = true; }
+        Check("restore refuses non-hex REG_NONE with a validator refusal, not a crash", restoredNonHexRefused);
+
+        bool restoredNullRefused = false;
+        try
+        {
+            JournalRestorer.Restore(new JournalEntry
+            {
+                Kind = "reg", Target = nullTarget, Existed = true, ValueKind = "None", Data = null,
+            }, dir);
+        }
+        catch (InvalidOperationException) { restoredNullRefused = true; }
+        Check("restore refuses null REG_NONE with a validator refusal, not a crash", restoredNullRefused);
+
+        var journal = new Journal(Path.Combine(dir, "journal.json"));
+        journal.RecordOriginal("regnone.nonhex", "reg", nonHexTarget, true, "None", "nothex");
+        journal.RecordOriginal("regnone.null", "reg", nullTarget, true, "None", null);
+        journal.RecordOriginal("regnone.empty", "reg", emptyTarget, true, "None", "");
+        journal.RecordOriginal("regnone.hex", "reg", hexTarget, true, "None", "DEADBEEF");
+
+        string undo = "";
+        bool built = true;
+        try { undo = JournalRestorer.BuildUndoScript(journal); }
+        catch { built = false; }
+        Check("undo script builds from mixed REG_NONE entries without throwing", built);
+        Check("non-hex and null REG_NONE entries are flagged REFUSED in the script",
+            undo.Split('\n').Count(l => l.StartsWith("# REFUSED (disallowed target):", StringComparison.Ordinal)) == 2,
+            undo);
+        Check("no hostile REG_NONE text reaches an unguarded script line",
+            !UnguardedLine(undo, "nothex"));
+        string keyLiteral = "'Registry::HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel'";
+        Check("empty REG_NONE entry still round-trips as zero bytes",
+            undo.Contains($"RegSet {keyLiteral} 'RegNoneEmpty' 'Binary' ([byte[]]@())"), undo);
+        Check("well-formed REG_NONE hex round-trips byte-identically in the script",
+            undo.Contains($"RegSet {keyLiteral} 'RegNoneHex' 'Binary' ([byte[]](0xDE,0xAD,0xBE,0xEF))"), undo);
+        Check("well-formed REG_NONE bytes still round-trip through RegValue",
+            ((byte[])RegValue.Deserialize(RegistryValueKind.None, "DEADBEEF")).SequenceEqual(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF }));
+
+        journal.Save();
+        var reloaded = new Journal(Path.Combine(dir, "journal.json"));
+        string reloadedUndo = "";
+        bool reloadedBuilt = true;
+        try { reloadedUndo = JournalRestorer.BuildUndoScript(reloaded); }
+        catch { reloadedBuilt = false; }
+        Check("persisted hostile REG_NONE entries reload and still build a script safely",
+            reloadedBuilt &&
+            reloaded.OriginalsFor("regnone.empty").Single().Data == "" &&
+            reloaded.OriginalsFor("regnone.hex").Single().Data == "DEADBEEF");
+        Check("well-formed REG_NONE script line survives the journal file round-trip",
+            reloadedUndo.Contains($"RegSet {keyLiteral} 'RegNoneHex' 'Binary' ([byte[]](0xDE,0xAD,0xBE,0xEF))"), reloadedUndo);
+    }
+    finally
+    {
+        Paths.DataDir = savedDir;
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
+
 Console.WriteLine("Wave 4 (#10): native tools are decoded with the OEM codepage");
 {
     var enc = ProcessRunner.ConsoleEncoding;
