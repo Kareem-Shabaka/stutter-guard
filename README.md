@@ -279,9 +279,11 @@ Yes, 10 and 11, x64.
 
 What it measures and changes, and where that stops:
 
-- **Interrupt rates, not DPC durations.** Kernel ETW duration tracing is not implemented yet. The app
-  runs elevated and measures interrupt and DPC rates plus per-core wake latency rather than handler
-  durations; a single long DPC seen in LatencyMon is not something it can attribute or explain.
+- **Driver durations come from a 30-second kernel ETW capture.** The Home screen starts one on demand
+  and stops it when the clock ends or you press Stop. It times ISR and DPC handlers per CPU, attributes
+  each to a kernel driver, and flags peaks over Microsoft's 100 microsecond per-DPC and 25 microsecond
+  per-ISR budgets. It needs an elevated Windows x64 process and sees only what runs during the capture;
+  an empty or failed trace reports no data rather than a clean result.
 - **Storage stays on Windows' default configuration.** NVMe, Intel Optane, SATA and RAID controllers keep
   their default multi-queue MSI-X setup. Their interrupt affinity and MSI mode are deliberately left alone
   to avoid boot and storage-I/O regressions.
