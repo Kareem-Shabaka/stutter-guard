@@ -3247,6 +3247,53 @@ Console.WriteLine("Wave 22: continuity - an older build's state is migrated or d
         var broken = AppOptions.Load(j1, MigrateProfile());
         Check("an unreadable options blob falls back to defaults", !broken.UserChosen);
 
+        // ---- 2b. an unknown enum name from a newer build must not reset every other option ----
+        // One value this build does not recognise is skipped; every recognised choice survives.
+        string newer = "{\"PlanTarget\":\"Balanced\",\"PowerProfile\":\"FutureProfile\",\"ApplyOnBattery\":false," +
+                       "\"CState\":\"Deep\",\"Preset\":\"Safe\",\"Presets\":{\"Power\":\"Costly\",\"Interrupts\":\"FutureTier\"}," +
+                       "\"TimerResolution\":7500,\"Msi\":\"All\",\"Cleanup\":\"Workstation\"," +
+                       "\"KeepValidPins\":false,\"HybridDevices\":\"BenchmarkDecides\",\"UserChosen\":true}";
+        j1.SetState("options", newer);
+        j1.Save();
+        var skipped = AppOptions.Load(j1, MigrateProfile());
+        Check("an unknown enum name does not throw", skipped is not null);
+        Check("...and the blob is not dumped to defaults", skipped.UserChosen);
+        Check("...recognised enum choices survive",
+            skipped.PlanTarget == PlanTargetKind.Balanced && skipped.CState == CStateMode.Deep &&
+            skipped.Msi == MsiMode.All && skipped.Cleanup == DpcTweaker.Core.Catalog.CleanupPreset.Workstation &&
+            skipped.HybridDevices == HybridDevicePolicy.BenchmarkDecides,
+            $"{skipped.PlanTarget}/{skipped.CState}/{skipped.Msi}/{skipped.Cleanup}/{skipped.HybridDevices}");
+        Check("...the unrecognised enum keeps its class default", skipped.PowerProfile == PowerProfileKind.Full, skipped.PowerProfile.ToString());
+        Check("...other recognised options survive", skipped.TimerResolution == 7500 && !skipped.KeepValidPins && skipped.Preset == TweakPreset.Safe,
+            $"{skipped.TimerResolution}/{skipped.KeepValidPins}/{skipped.Preset}");
+        Check("...the valid per-tab tier survives", skipped.PresetFor("Power") == TweakPreset.Costly, skipped.PresetFor("Power").ToString());
+        Check("...an unknown per-tab tier is skipped, so the global tier applies",
+            skipped.PresetFor("Interrupts") == TweakPreset.Safe && !skipped.Presets.ContainsKey("Interrupts"),
+            skipped.PresetFor("Interrupts").ToString());
+
+        // A recognisable value in a field of the wrong shape is skipped the same way.
+        j1.SetState("options", "{\"PlanTarget\":\"Balanced\",\"TimerResolution\":\"fast\",\"Preset\":\"Costly\",\"UserChosen\":true}");
+        j1.Save();
+        var badField = AppOptions.Load(j1, MigrateProfile());
+        Check("a malformed field is skipped instead of resetting the file",
+            badField.UserChosen && badField.PlanTarget == PlanTargetKind.Balanced && badField.Preset == TweakPreset.Costly,
+            $"{badField.PlanTarget}/{badField.Preset}");
+        Check("...and the malformed field keeps its class default", badField.TimerResolution == 5000, badField.TimerResolution.ToString());
+
+        // An unknown Preset name falls back to the property's own default, not enum zero.
+        j1.SetState("options", "{\"Preset\":\"FutureTier\",\"TimerResolution\":7500,\"UserChosen\":true}");
+        j1.Save();
+        var unknownPreset = AppOptions.Load(j1, MigrateProfile());
+        Check("an unknown global preset falls back to the class default (Safe, not enum zero)",
+            unknownPreset.Preset == TweakPreset.Safe && unknownPreset.TimerResolution == 7500,
+            unknownPreset.Preset.ToString());
+
+        // Truly corrupt JSON is still unreadable and still yields defaults.
+        j1.SetState("options", "{\"UserChosen\":true,");
+        j1.Save();
+        var corruptPartial = AppOptions.Load(j1, MigrateProfile());
+        Check("corrupt JSON still yields defaults even with UserChosen inside", !corruptPartial.UserChosen);
+
         // ---- 3. fingerprint: an unmarked (older-build) capture is not comparable ----
         var profile = MigrateProfile();
         string modern = DriftWatcher.Capture(profile);
