@@ -104,7 +104,7 @@ Two real bugs found by the new tests, plus the harness itself. Test count 450 �
 | # | Bug | Fix | Where |
 |---|---|---|---|
 | W8.1 | `NormalizeVersion` treated **any** `nv*` driver file as an NVIDIA *display* driver. `nvraid.sys` / `nvstor.sys` are storage drivers, and their `10.0.19041.1234` was mangled into a fabricated `904112.34` — which would then be compared against display-driver advisory versions. | The loose file-name fallback is gone. Translation now requires the third version component to be exactly `14` or `15`, which every real NVIDIA display driver uses and no storage driver does. | `Catalog\DriverAuditor.cs:269` |
-| W8.2 | **22 of the 77 driver-catalog rules can never fire in a real scan.** The auditor is complete (all 77 fire when handed a matching device), but it is driven from `profile.Gpus` + `profile.Devices`, and `PciScanner` emits only `PCI\` nodes. The 22 rules for USB (9), SWC (6), ROOT (3), HDAUDIO (2) and ACPI (2) devices have nothing to match. | **Characterized, not yet fixed.** Locked in with an explicit assertion so it cannot regress silently and cannot be forgotten. Fixing it means teaching the detection pipeline to emit non-PCI device nodes. | `Detection\PciDevices.cs:222`, test `Wave 8 P1: every one of the 77...` |
+| W8.2 | **22 of the 77 driver-catalog rules can never fire in a real scan.** The auditor is complete (all 77 fire when handed a matching device), but it is driven from `profile.Gpus` + `profile.Devices`, and `PciScanner` emits only `PCI\` nodes. The 22 rules for USB (9), SWC (6), ROOT (3), HDAUDIO (2) and ACPI (2) devices have nothing to match. | **Fixed in Wave 14.4 (see 14.4 below).** `PciScanner.Scan` now returns a `PnpNode` for every present node with hardware ids, non-PCI included, and `DriverAuditor.Audit` runs a pass over `profile.PnpNodes` after the PCI devices, so the 22 non-PCI rules have nodes to match. | `Detection/PciDevices.cs:320`, `Catalog/DriverAuditor.cs:61`, `Detection/SystemProfile.cs:86`; test `tests/DpcTweaker.SelfTest/Program.cs:3174` |
 
 ### Part 1 — DriverAuditor stress suite (new tests)
 
@@ -174,12 +174,12 @@ or simply Placed on P-core(s) (LP 6). No hybrid owner has to guess again.
 
 | Change | Where |
 |---|---|
-| HybridDevicePolicy enum + HybridGamePoolPcores | Core\Interrupts\AffinityPlanner.cs:? |
-| PreferredPredicate — the P/E rule, now policy-driven | Core\Interrupts\AffinityPlanner.cs:? |
-| HybridNote — per-device P/E explanation | Core\Interrupts\AffinityPlanner.cs:? |
-| Persisted option (defaults to EcoresForNetAudio) | Core\Tweaks\Options.cs:? |
-| Options-panel choice, hidden unless IsHybrid | UI\InterruptsPanel.cs:88, :? |
-| Engine passes the option into the plan | Core\Engine.cs |
+| HybridDevicePolicy enum + HybridGamePoolPcores | src/DpcTweaker.Core/Interrupts/AffinityPlanner.cs:19, :144 |
+| PreferredPredicate — the P/E rule, now policy-driven | src/DpcTweaker.Core/Interrupts/AffinityPlanner.cs:551 |
+| HybridNote — per-device P/E explanation | src/DpcTweaker.Core/Interrupts/AffinityPlanner.cs:619 |
+| Persisted option (defaults to EcoresForNetAudio) | src/DpcTweaker.Core/Tweaks/Options.cs:124 |
+| Options-panel choice, hidden unless IsHybrid | src/DpcTweaker.UI/InterruptsPanel.cs:142, :162; src/DpcTweaker.App/MainWindow.xaml:304 |
+| Engine passes the option into the plan | src/DpcTweaker.Core/Engine.cs:87 |
 
 ### A latent bug fixed while building it
 
