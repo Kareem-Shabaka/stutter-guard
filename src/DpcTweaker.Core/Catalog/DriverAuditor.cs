@@ -60,7 +60,7 @@ public static class DriverAuditor
 
         // 3. Audit every node, whichever bus enumerated it. Until the scan supplied these, a rule for a
         //    USB audio interface, an audio processing component or a vendor root driver had nothing to
-        //    match: 22 of the 77 rules could not fire on any machine, and one of them targets a node
+        //    match: 22 of the 75 rules could not fire on any machine, and one of them targets a node
         //    that is present on the author's own board.
         foreach (var node in profile.PnpNodes)
         {
@@ -180,15 +180,6 @@ public static class DriverAuditor
         !string.IsNullOrEmpty(entry.DriverFile) &&
         (string.Equals(entry.DriverFile, drvFile, StringComparison.OrdinalIgnoreCase) ||
          (service is not null && string.Equals(entry.DriverFile, service + ".sys", StringComparison.OrdinalIgnoreCase)));
-
-    /// <summary>
-    /// True when the rule's pattern equals one identifier, as an INF glob. Deliberately a comparison
-    /// and not a search: the start-with and contains fallbacks this replaces matched a Realtek audio
-    /// rule (SWC\VEN_10EC&amp;SID_0001) against a Realtek Ethernet card (PCI\VEN_10EC&amp;DEV_8126),
-    /// because the card's identifier happens to contain "10EC".
-    /// </summary>
-    public static bool MatchesHwidPattern(string pattern, string hwid) =>
-        !string.IsNullOrWhiteSpace(hwid) && DriverMatcher.MatchesAny(pattern, new[] { hwid }, null, null);
 
     internal static int SeverityRank(string? severity) => severity switch
     {
