@@ -5972,8 +5972,24 @@ Console.WriteLine("Kernel ETW: interval overlap");
     Check("two overlapping events are summed",
         Near(EtwAnalyzer.OverlapSummary(twice, T(100), T(200), F).TotalOverlapUs, 30.0));
 
+    var nested = new[]
+    {
+        new EtwSample(EtwEventKind.Dpc, 4, T(100), T(200), 0x1000),
+        new EtwSample(EtwEventKind.Isr, 4, T(120), T(140), 0x2000),
+    };
+    var (nestedUs, nestedHad) = EtwAnalyzer.OverlapSummary(nested, T(0), T(300), F);
+    Check("an ISR nested inside a DPC is counted once",
+        Near(nestedUs, 100.0) && nestedHad, nestedUs.ToString("0.###"));
+
+    var atEdge = new[] { new EtwSample(EtwEventKind.Dpc, 4, T(100), T(150), 0x1000) };
+    var (edgeUs, edgeHad) = EtwAnalyzer.OverlapSummary(atEdge, T(150), T(250), F);
+    Check("an event ending exactly at the window start is excluded", edgeUs == 0 && !edgeHad);
+
     var (noneUs, noneHad) = EtwAnalyzer.OverlapSummary(Array.Empty<EtwSample>(), T(100), T(200), F);
     Check("no samples is zero and quiet", noneUs == 0 && !noneHad);
+
+    var (nullUs, nullHad) = EtwAnalyzer.OverlapSummary(null!, T(100), T(200), F);
+    Check("a null sample list is zero and quiet", nullUs == 0 && !nullHad);
 
     var (badUs, badHad) = EtwAnalyzer.OverlapSummary(inside, T(100), T(200), 0);
     Check("an invalid tick rate overlaps nothing", badUs == 0 && !badHad);
