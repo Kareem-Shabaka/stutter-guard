@@ -80,4 +80,4 @@ unaffected.
 
 Full detail of every change is in the commit history; this file states what the release does.
 
-**License:** GPL-3.0. See [LICENSE](LICENSE) and [COPYRIGHT](COPYRIGHT).
+**License:** GPL-3.0. See [LICENSE](../../LICENSE) and [COPYRIGHT](../../COPYRIGHT).
