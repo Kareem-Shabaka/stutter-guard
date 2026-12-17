@@ -3379,6 +3379,7 @@ Console.WriteLine("Wave 22: continuity - an older build's state is migrated or d
         j1.Save();
         var skipped = AppOptions.Load(j1, MigrateProfile());
         Check("an unknown enum name does not throw", skipped is not null);
+        if (skipped is null) throw new InvalidOperationException("AppOptions.Load returned null; the checks below dereference it.");
         Check("...and the blob is not dumped to defaults", skipped.UserChosen);
         Check("...recognised enum choices survive",
             skipped.PlanTarget == PlanTargetKind.Balanced && skipped.CState == CStateMode.Deep &&
