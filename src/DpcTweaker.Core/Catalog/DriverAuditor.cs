@@ -205,12 +205,21 @@ public static class DriverAuditor
     /// </summary>
     internal static bool MatchesVersionComponents(string installed, string wanted)
     {
-        static List<int> Parts(string s) =>
-            Regex.Split(s, @"[^\d]+").Where(x => x.Length > 0)
-                 .Select(x => int.TryParse(x, out int n) ? n : -1).ToList();
+        // SG-E-08: a component that overflows int is unparsable and therefore incomparable.
+        // Mapping every such component to -1 made distinct values compare equal (a wildcard).
+        static bool TryParts(string s, out List<int> parts)
+        {
+            parts = new List<int>();
+            foreach (var x in Regex.Split(s, @"[^\d]+"))
+            {
+                if (x.Length == 0) continue;
+                if (!int.TryParse(x, out int n)) return false;
+                parts.Add(n);
+            }
+            return true;
+        }
 
-        var a = Parts(installed ?? "");
-        var b = Parts(wanted ?? "");
+        if (!TryParts(installed ?? "", out var a) || !TryParts(wanted ?? "", out var b)) return false;
         if (b.Count == 0 || a.Count == 0 || b.Count > a.Count) return false;
 
         bool suffix = true;
@@ -389,9 +398,20 @@ public static class DriverAuditor
         v1 = NormalizeVersion(v1, driverFile);
         v2 = NormalizeVersion(v2, driverFile);
 
-        var p1 = Regex.Split(v1, @"[^\d]+").Where(s => !string.IsNullOrEmpty(s)).Select(s => int.TryParse(s, out int n) ? n : -1).ToList();
-        var p2 = Regex.Split(v2, @"[^\d]+").Where(s => !string.IsNullOrEmpty(s)).Select(s => int.TryParse(s, out int n) ? n : -1).ToList();
+        // SG-E-08: an overflowing/unparsable component makes the comparison incomparable, not equal.
+        static bool TryParts(string s, out List<int> parts)
+        {
+            parts = new List<int>();
+            foreach (var x in Regex.Split(s, @"[^\d]+"))
+            {
+                if (x.Length == 0) continue;
+                if (!int.TryParse(x, out int n)) return false;
+                parts.Add(n);
+            }
+            return true;
+        }
 
+        if (!TryParts(v1, out var p1) || !TryParts(v2, out var p2)) return false;
         if (p1.Count == 0 || p2.Count == 0) return false;
 
         int len = Math.Max(p1.Count, p2.Count);

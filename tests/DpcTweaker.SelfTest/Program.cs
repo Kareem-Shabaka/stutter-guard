@@ -2610,6 +2610,22 @@ Console.WriteLine("Wave 5: driver version handling across vendors");
     Check("a longer wanted version cannot match a shorter installed one",
         !DriverAuditor.MatchesVersionComponents("537.58", "537.58.1"));
 
+    // SG-E-08: an unparsable component (uint overflow) is incomparable, not a -1 wildcard.
+    Check("two different overflowing components do not match",
+        !DriverAuditor.MatchesVersionComponents("4294967296", "4294967297"));
+    Check("different overflowing suffix components do not match",
+        !DriverAuditor.MatchesVersionComponents("31.0.15.4294967296", "15.4294967297"));
+    Check("an overflowing component does not match itself",
+        !DriverAuditor.MatchesVersionComponents("4294967296", "4294967296"));
+    Check("an overflowing component does not match a parsable one",
+        !DriverAuditor.MatchesVersionComponents("4294967296", "1"));
+    Check("TryCompareVersions refuses distinct overflowing components",
+        !DriverAuditor.TryCompareVersions("4294967296", "4294967297", null, out _));
+    Check("TryCompareVersions refuses an overflowing component against a parsable one",
+        !DriverAuditor.TryCompareVersions("4294967296", "0", null, out _));
+    Check("TryCompareVersions still orders well-formed versions",
+        DriverAuditor.TryCompareVersions("537.58", "546.01", null, out int overflowCmp) && overflowCmp < 0);
+
     // The bug: the first matching catalog entry won, hiding a more severe duplicate.
     Check("severity ranks Critical above High above Medium",
         DriverAuditor.SeverityRank("Critical") > DriverAuditor.SeverityRank("High") &&
