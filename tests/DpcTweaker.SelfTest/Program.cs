@@ -738,6 +738,27 @@ Console.WriteLine("M3: services and tasks catalogs");
     Check("sc words", StartTypes.ScWord(StartType.AutoDelayed) == "delayed-auto" && StartTypes.ScWord(StartType.Manual) == "demand");
     Check("exe from quoted path", ServiceScanner.ExePath("\"C:\\Program Files\\X\\x.exe\" -k") == @"C:\Program Files\X\x.exe");
     Check("exe from svchost path", ServiceScanner.ExePath(@"C:\WINDOWS\system32\svchost.exe -k netsvcs -p")?.EndsWith("svchost.exe") == true);
+    Check("registry start 0/1/4/5", StartTypes.FromRegistry(0, null) == StartType.Boot && StartTypes.FromRegistry(1, null) == StartType.System
+        && StartTypes.FromRegistry(4, null) == StartType.Disabled && StartTypes.FromRegistry(5, null) == StartType.Unknown);
+    Check("rank boundaries", StartTypes.Rank(StartType.Disabled) == 0 && StartTypes.Rank(StartType.Manual) == 1 && StartTypes.Rank(StartType.AutoDelayed) == 2
+        && StartTypes.Rank(StartType.Auto) == 3 && StartTypes.Rank(StartType.Boot) == 3 && StartTypes.Rank(StartType.System) == 3 && StartTypes.Rank(StartType.Unknown) == 99);
+    var labels = new (StartType T, string Label)[]
+    {
+        (StartType.Boot, "Boot"), (StartType.System, "System"), (StartType.Auto, "Automatic"),
+        (StartType.AutoDelayed, "Automatic (delayed start)"), (StartType.Manual, "Manual"),
+        (StartType.Disabled, "Disabled"), (StartType.Unknown, "unknown"),
+    };
+    Check("label for every start type", labels.All(l => StartTypes.Label(l.T) == l.Label),
+        string.Join("; ", labels.Where(l => StartTypes.Label(l.T) != l.Label).Select(l => $"{l.T}={StartTypes.Label(l.T)}")));
+    string? ExePathOrThrow(string? p)
+    {
+        try { return ServiceScanner.ExePath(p!); }
+        catch { return "<threw>"; }
+    }
+    Check("exe path null/empty/whitespace", ExePathOrThrow(null) is null && ExePathOrThrow("") is null && ExePathOrThrow("   ") is null);
+    Check("exe path unclosed quote", ExePathOrThrow("\"C:\\Program Files\\X\\x.exe -k") is null && ExePathOrThrow("\"\"") is null);
+    Check("sc words remaining and unsupported", StartTypes.ScWord(StartType.Auto) == "auto" && StartTypes.ScWord(StartType.Disabled) == "disabled"
+        && Throws<ArgumentException>(() => StartTypes.ScWord(StartType.Boot)) && Throws<ArgumentException>(() => StartTypes.ScWord(StartType.Unknown)));
     Check("virtual printers ignored", HardwareFacts.VirtualPrinter.IsMatch("Microsoft Print to PDF") && !HardwareFacts.VirtualPrinter.IsMatch("HP LaserJet M110w"));
 
     var xml = """
