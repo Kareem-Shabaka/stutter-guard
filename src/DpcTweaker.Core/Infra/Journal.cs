@@ -60,6 +60,20 @@ public sealed class JournalTransaction
 
     /// <summary>True when the tweak was already marked applied by an earlier run.</summary>
     internal bool HadApplied { get; }
+
+    /// <summary>
+    /// The (kind, target) pairs whose change has already been made to the system. A record for one of
+    /// these is not a phantom: the system is changed, so the record must survive a rollback, or
+    /// undo-all.ps1 could never put the old value back.
+    /// </summary>
+    private readonly HashSet<string> _written = new(StringComparer.OrdinalIgnoreCase);
+
+    internal void MarkWritten(string kind, string target) => _written.Add(Key(kind, target));
+
+    internal bool WasWritten(JournalEntry entry) => _written.Contains(Key(entry.Kind, entry.Target));
+
+    /// <summary>The kind vocabulary never contains '|', so the separator cannot make two pairs collide.</summary>
+    private static string Key(string kind, string target) => kind + "|" + target;
 }
 
 /// <summary>
@@ -311,9 +325,35 @@ public sealed class Journal
     }
 
     /// <summary>
-    /// The tweak failed, so its before-states are phantom records: drop everything this
-    /// transaction added and leave journal.json / undo-all.ps1 as they were. Only the newest
-    /// transaction can be rolled back (that is the only shape the engine uses).
+    /// Tells the journal that the change this before-state describes has now been made to the system.
+    /// Call it immediately after the write returns, never before: a record whose write reached the
+    /// system must survive <see cref="RollbackTransaction"/>, because the tweak may still fail on its
+    /// next value and that mutation would otherwise be left with no way back.
+    /// </summary>
+    public void MarkWritten(string tweakId, string kind, string target)
+    {
+        lock (_gate)
+        {
+            // The engine opens one transaction at a time, so the newest one that owns this tweak is it.
+            for (int i = _txns.Count - 1; i >= 0; i--)
+            {
+                if (!string.Equals(_txns[i].TweakId, tweakId, StringComparison.Ordinal)) continue;
+                _txns[i].MarkWritten(kind, target);
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The tweak failed, so its unwritten before-states are phantom records: drop those and leave
+    /// journal.json / undo-all.ps1 without them.
+    /// <para>
+    /// A record whose write DID reach the system is kept instead. Dropping it would leave the machine
+    /// changed with nothing for undo-all.ps1 to reverse, which is exactly what a two-value tweak does
+    /// when it fails on its second value: Affinity Policy writes DevicePolicy and then
+    /// AssignmentSetOverride, and any throw after the first leaves that value live.
+    /// </para>
+    /// Only the newest transaction can be rolled back (that is the only shape the engine uses).
     /// </summary>
     public bool RollbackTransaction(JournalTransaction txn)
     {
@@ -329,7 +369,13 @@ public sealed class Journal
             bool changed = false;
             if (txn.OriginalsMark < _data.Originals.Count)
             {
-                _data.Originals.RemoveRange(txn.OriginalsMark, _data.Originals.Count - txn.OriginalsMark);
+                var added = _data.Originals.GetRange(txn.OriginalsMark, _data.Originals.Count - txn.OriginalsMark);
+                var written = added.Where(txn.WasWritten).ToList();
+                _data.Originals.RemoveRange(txn.OriginalsMark, added.Count);
+                _data.Originals.AddRange(written);
+                if (written.Count > 0)
+                    Log.Warn($"{txn.TweakId} failed after changing the system: kept {written.Count} before-state " +
+                             "record(s) so undo-all.ps1 can still put them back.");
                 changed = true;
             }
             if (!txn.HadApplied && _data.Applied.Remove(txn.TweakId)) changed = true;

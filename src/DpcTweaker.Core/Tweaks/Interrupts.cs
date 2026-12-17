@@ -88,8 +88,13 @@ public sealed class AffinityTweak : TweakBase
     {
         var d = _a.Device;
         ctx.Backup.ExportKeyOnce(d.InterruptKey);
+        // Two values in one key, so the journal has to know which of them reached the system: a throw
+        // after the first (the second write, or the read-back below) leaves DevicePolicy live, and that
+        // record must outlive the rollback or undo-all.ps1 could never put it back.
         RegWrite.Set(ctx, Info.Id, d.AffinityKey, "DevicePolicy", RegistryValueKind.DWord, 4);
+        ctx.Journal.MarkWritten(Info.Id, "reg", d.AffinityKey + "|DevicePolicy");
         RegWrite.Set(ctx, Info.Id, d.AffinityKey, "AssignmentSetOverride", RegistryValueKind.Binary, RegWrite.MaskBytes(_a.Mask));
+        ctx.Journal.MarkWritten(Info.Id, "reg", d.AffinityKey + "|AssignmentSetOverride");
         var (policy, mask) = ReadLive(d);
         if (policy != 4 || mask != _a.Mask)
             throw new InvalidOperationException("Wrote the Affinity Policy, but it reads back as " + Show(policy, mask) + ".");
@@ -224,7 +229,13 @@ public sealed class RssTweak : TweakBase
         if (_items.Count == 0) return; // nothing to write; SkipReason says why
         string key = _a.Device.ClassKey ?? throw new InvalidOperationException("The adapter's driver key wasn't found.");
         ctx.Backup.ExportKeyOnce(key);
-        foreach (var (name, value) in _items) RegWrite.Set(ctx, Info.Id, key, name, RegistryValueKind.String, value);
+        // Up to five keywords now, so each written one is marked as such: a keyword that landed before
+        // the failure would otherwise lose its before-state to the rollback and stay live.
+        foreach (var (name, value) in _items)
+        {
+            RegWrite.Set(ctx, Info.Id, key, name, RegistryValueKind.String, value);
+            ctx.Journal.MarkWritten(Info.Id, "reg", key + "|" + name);
+        }
     }
 }
 
