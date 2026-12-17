@@ -5836,6 +5836,15 @@ Console.WriteLine("Security #1: journal targets are validated and the data folde
 }
 // ---------------------------------------------------------------- kernel ETW: pure analysis
 
+Console.WriteLine("Kernel ETW: ProcessTrace status constant");
+{
+    // Windows SDK 10.0.26100.0 shared/winerror.h: #define ERROR_CTX_CLOSE_PENDING          7007L
+    // Hardcoded on purpose: if the SDK ever renumbers it, this check says so instead of agreeing.
+    Check("ERROR_CTX_CLOSE_PENDING is 7007, as winerror.h defines it",
+        EtwDpcTracer.ErrorCtxClosePending == 7007u,
+        EtwDpcTracer.ErrorCtxClosePending.ToString());
+}
+
 Console.WriteLine("Kernel ETW: PerfInfo payload parsing");
 {
     const long F = 10_000_000; // 10 MHz QPC, so one microsecond is ten ticks.
