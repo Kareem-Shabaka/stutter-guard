@@ -32,9 +32,13 @@ trust:
 
 Established by attempting it, not assumed:
 
-- **Kernel ETW produces no trace in this environment.** `xperf -on PROC_THREAD+DPC+INTERRUPT` and
-  `wpr -start CPU` both failed to produce an ETL file. Therefore DPC and ISR **handler durations** are
-  not measurable here. Only per-processor `% DPC Time` and `% Interrupt Time` aggregates are reachable.
+- **Kernel ETW produced no trace in this environment.** `xperf -on PROC_THREAD+DPC+INTERRUPT` and
+  `wpr -start CPU` both failed to produce an ETL file, and the experiment ran unelevated - Windows will
+  not start a system logger session for an unelevated process. In that configuration only per-processor
+  `% DPC Time` and `% Interrupt Time` aggregates were reachable, so DPC and ISR **handler durations**
+  could not be measured. The app does measure them now: running elevated, it starts its own kernel ETW
+  session (`EtwDpcTracer`), attributes each ISR and DPC to a driver, and reports counts, longest, p99 and
+  mean DPC, and total time per driver.
 - **LatencyMon has no CLI and no settings file**, so its headline "highest measured interrupt to process
   latency" cannot be read headlessly. This is why the experiment measures the mechanism directly rather
   than reading a vendor aggregate.
@@ -70,7 +74,9 @@ All figures in microseconds. Hardware: Ryzen 9 9950X3D, 16 cores / 32 logical pr
 
 - **Synthetic load is 100 % duty cycle.** Real background work is bursty, so the real-world magnitude is
   smaller than 780 µs. This experiment bounds the mechanism, not the user's experience.
-- **Wake latency only.** Handler execution cannot be measured without kernel ETW, as above.
+- **Wake latency only, in the controlled experiment.** Handler execution could not be measured without
+  kernel ETW, as above. The app's own elevated trace measures it now, but no figure in this document is
+  taken from that trace: the per-driver durations in the idle baseline are LatencyMon readings.
 - **One machine, one afternoon.** n = 2,400 wake-ups per cell across two rounds. The mechanism is
   documented by Microsoft; the magnitude is not independently reproduced.
 - **A discarded first design.** The first A/B varied **load as well as placement** - 24 threads against
