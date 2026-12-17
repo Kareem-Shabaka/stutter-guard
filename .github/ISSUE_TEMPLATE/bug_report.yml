@@ -31,5 +31,5 @@ body:
     id: report
     attributes:
       label: Scan report or log (optional)
-      description: Use Home -> Save report to export scan-report.txt, or paste relevant lines from %ProgramData%\Stutter Guard\logs\.
+      description: Use Home -> Save scan report to export scan-report.txt, or paste relevant lines from %ProgramData%\Stutter Guard\logs\.
       render: text
