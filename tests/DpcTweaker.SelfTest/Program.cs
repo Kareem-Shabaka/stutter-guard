@@ -1788,6 +1788,57 @@ Console.WriteLine("Wave 4 (#1): a journal with explicit nulls must not throw");
     }
 }
 
+Console.WriteLine("Wave 4 (#1b): a journal entry with a null or empty Target/TweakId must not throw");
+{
+    string dir = Path.Combine(Path.GetTempPath(), "dpc-null-entry-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string savedDir = Paths.DataDir;
+    Paths.DataDir = dir;
+    try
+    {
+        // One well-formed entry among the damaged ones, so the repair is shown to be surgical: the
+        // good entry has to keep its command in undo-all.ps1 while each unusable one is refused.
+        string f = Path.Combine(dir, "journal.json");
+        File.WriteAllText(f, """
+            {"Version":2,"Originals":[
+              {"TweakId":"t.ok","Kind":"reg","Target":"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power|HiberbootEnabled","Existed":true,"ValueKind":"DWord","Data":"1","When":"2026-12-01T00:00:00"},
+              {"TweakId":null,"Kind":"reg","Target":"HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power|NullId","Existed":true,"ValueKind":"DWord","Data":"0","When":"2026-12-01T00:00:00"},
+              {"TweakId":"t.null-target","Kind":"reg","Target":null,"Existed":true,"ValueKind":"DWord","Data":"0","When":"2026-12-01T00:00:00"},
+              {"TweakId":"","Kind":"reg","Target":"","Existed":true,"ValueKind":"DWord","Data":"0","When":"2026-12-01T00:00:00"}
+            ],"Applied":null,"State":null}
+            """);
+        var j = new Journal(f);
+        Check("null Target/TweakId load without throwing", j.EntryCount == 4, j.EntryCount.ToString());
+        Check("nothing recorded was dropped by the repair",
+            j.OriginalsFor("t.ok").Count == 1 && j.OriginalsFor("t.null-target").Count == 1);
+        // OldestPerTarget groups by Target.ToUpperInvariant(): the two empty targets collapse into one
+        // group, which is the same rule two entries for one target already follow.
+        Check("a null Target no longer throws in the revert-all grouping", j.OldestPerTarget().Count == 3,
+            j.OldestPerTarget().Count.ToString());
+        Check("no null tweak id reaches the TweakIds() consumers", j.TweakIds().All(id => id is not null));
+        string undo = JournalRestorer.BuildUndoScript(j);
+        Check("the unusable target is refused in undo-all.ps1", undo.Contains("# REFUSED (disallowed target)"), undo);
+        Check("the well-formed entry still emits its command",
+            UnguardedLine(undo, "'HiberbootEnabled' 'DWord' 1"), undo);
+        Check("the null Target emits no command of its own", !UnguardedLine(undo, "RegSet 'Registry::'"), undo);
+        j.Flush();
+        string written = File.ReadAllText(f);
+        Check("the repaired fields are written back as empty, never as null",
+            !written.Contains("\"Target\": null") && !written.Contains("\"TweakId\": null"), written);
+
+        // A null in the array itself is not an entry: it records nothing, so it is dropped rather than
+        // left for the next reader to dereference.
+        File.WriteAllText(f, """{"Version":2,"Originals":[null],"Applied":{},"State":{}}""");
+        var j2 = new Journal(f);
+        Check("a null entry element is dropped, not fatal", j2.EntryCount == 0 && !j2.IsDegraded);
+    }
+    finally
+    {
+        Paths.DataDir = savedDir;
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
+
 Console.WriteLine("Wave 4 (#2/#5): a degraded journal refuses to be written");
 {
     string dir = Path.Combine(Path.GetTempPath(), "dpc-gate-" + Guid.NewGuid().ToString("N"));
