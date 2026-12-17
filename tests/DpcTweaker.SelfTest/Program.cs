@@ -5728,6 +5728,37 @@ Console.WriteLine("The Background tab keeps its tier when it reloads");
     }
 }
 
+Console.WriteLine("The restart banner keeps a forced reason after the rows go quiet");
+{
+    string dir = Path.Combine(Path.GetTempPath(), "dpc-ribbon-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string savedDir = Paths.DataDir;
+    Paths.DataDir = dir;
+    try
+    {
+        var main = new MainViewModel(new FakeUiHost());
+        // No engine, no rows, nothing forced: the banner has no reason to exist.
+        main.OnRowsUpdated();
+        Check("an empty screen asks for no restart", !main.RestartNeeded);
+
+        // A reason no row can express - a follow-up that failed after its registry write - has to
+        // outlive the rows, because the change it is about is on disk and not yet in effect.
+        main.ForceRestartNeeded();
+        main.OnRowsUpdated();
+        Check("a forced reason survives the rows refresh", main.RestartNeeded);
+
+        // A refresh is not evidence that the reboot happened: only the reboot clears this half.
+        main.OnRowsUpdated();
+        main.OnRowsUpdated();
+        Check("...and is not cleared by refreshing again", main.RestartNeeded);
+    }
+    finally
+    {
+        Paths.DataDir = savedDir;
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
+
 Console.WriteLine("Healing runs the same follow-up an apply does");
 {
     string dir = Path.Combine(Path.GetTempPath(), "dpc-healfin-" + Guid.NewGuid().ToString("N"));

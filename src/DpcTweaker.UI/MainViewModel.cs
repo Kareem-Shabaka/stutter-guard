@@ -160,9 +160,6 @@ public sealed class MainViewModel : ObservableObject
     /// <summary>A restart is warranted for a reason a row status can't express (a failed adapter restart).</summary>
     public void ForceRestartNeeded() { _restartForced = true; RestartNeeded = true; }
 
-    /// <summary>Called when a new apply/revert cycle starts, so an old reason doesn't outlive it.</summary>
-    public void ClearForcedRestart() => _restartForced = false;
-
     /// <summary>The Home page scanned for drift: keep the status line and the Safety count in step.</summary>
     public void OnDriftScanned(int driftedCount)
     {
@@ -290,7 +287,10 @@ public sealed class MainViewModel : ObservableObject
         int applied = rows.Count(r => r.Status == TweakStatus.Applied);
         int pending = rows.Count(r => r.Status == TweakStatus.PendingReboot);
         int drifted = rows.Count(r => r.Status == TweakStatus.Drifted);
-        // Derived, not sticky: reverting the last pending change clears the banner again.
+        // Half derived, half sticky. Reverting the last pending row clears the derived half. The
+        // forced half outlives the rows on purpose: a follow-up that failed after its registry write
+        // left a change on disk and not in effect, and only the reboot the banner asks for clears
+        // that - a refresh must not be able to make the prompt go quiet while the change is pending.
         RestartNeeded = pending > 0 || _restartForced;
         DriftedCount = drifted;
         StatusText = $"{applied} applied \u00B7 {pending} pending restart \u00B7 {drifted} drifted";
