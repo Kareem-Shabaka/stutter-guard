@@ -11,6 +11,10 @@ src/DpcTweaker.Core/     no UI. The engine, the journal, the catalog, the interr
   Infra/BackupSet.cs     timestamped .reg / .pow / device-CSV copies
   Infra/RegistryOps.cs   read and write, with every value kind round-tripping
   Infra/TaskSched.cs     schtasks wrappers; boot and logon task XML
+  Infra/DataDirSecurity  refuses reparse points in the data folder and narrows its ACL to admins
+  Infra/JournalTargetValidator the target allowlist the restorer and undo-all.ps1 both go through
+  Infra/DriftWatcher.cs  says why an applied tweak no longer matches: driver update, or something else
+  Infra/PowerShellBridge.cs  WMI/CIM queries from a temporary .ps1, never -EncodedCommand
   Interrupts/AffinityPlanner.cs   which core each device gets, and why
   Interrupts/CoreBenchmark.cs     per-core wake jitter and speed
   Interrupts/InterruptCheck.cs    post-restart verification by per-CPU counters

@@ -308,7 +308,7 @@ What it measures and changes, and where that stops:
 
 ```powershell
 dotnet build -c Release
-dotnet run --project tests/DpcTweaker.SelfTest -c Release   # 1,476 assertions
+dotnet run --project tests/DpcTweaker.SelfTest -c Release   # 1,734 assertions
 build.cmd                                                    # publish\StutterGuard.exe
 build.cmd --verify-repro                                     # prove two clean builds match
 ```
