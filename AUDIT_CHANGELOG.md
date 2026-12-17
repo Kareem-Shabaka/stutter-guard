@@ -508,6 +508,32 @@ dotnet build -c Release   ->  0 Warning(s), 0 Error(s)
 
 ---
 
+## Wave 17 — one catalogue row per device
+
+`bad_drivers.json` listed the Pascal (`DEV_1B80`) and Ampere (`DEV_2204`) GPUs twice each, in rows sharing
+a `driverFile` and a `hardwareIdPattern` with overlapping bugged versions. Nothing a user saw changed,
+because the most severe match wins; what did change was the catalogue's own arithmetic, which depended on
+which copy a reader counted, and two of its rules were duplicates of each other rather than coverage.
+
+Each pair is now one row carrying the union of both: the combined bugged-version list (Pascal gained
+`368.81`, which only the second copy listed), the higher `typicalLatencyUs`, the higher severity, the later
+`recommendedVersion` (`471.11` for Ampere, which covers both the G-Sync and the ReBAR/ASPM paths), and both
+descriptions of the mechanism. Version matching is untouched — whole-component comparison only.
+
+The counts moved with the data: **77 → 75** catalogue rows, **55 → 53** PCI rules, 22 non-PCI rules
+unchanged. `CC_0300` (three rows) and `VEN_10DE*` (two rows) still repeat deliberately: their bugged
+versions are disjoint, so they describe separate defect eras of one device, not one device twice.
+
+An assertion now fails on any re-introduced duplicate — a repeated driver, pattern and bugged version —
+and two more pin the merged rows to the union of both halves. Verified by re-injecting the Pascal
+duplicate: **5 assertions failed, exit 1**, and the suite went green again once it was removed.
+
+```
+--selftest  ->  1,873 passed, 0 failed
+```
+
+---
+
 ## Test growth
 
 | Stage | Tests |
@@ -528,6 +554,7 @@ dotnet build -c Release   ->  0 Warning(s), 0 Error(s)
 | After the 1.4.0 pass (Balanced path, preset scope, class-1 power, leftovers) | 1438 |
 | After Wave 15 (v1.4.1-v1.4.2 + LPE hardening, CI source build, triage, and row-density filter) | **1,599** |
 | After Wave 16 (kernel ETW tracer, benchmark/planner integration, Home trace card) | **1,734** |
+| After Wave 17 (duplicate catalogue rows merged, one row per device) | **1,873** |
 
 Every stage: `dotnet build -c Release` → **0 warnings, 0 errors**; `--selftest` → **0 failures**.
 
@@ -562,8 +589,12 @@ to one tab" became assertable in a console process. XAML is still outside it, so
 evidence about the engine and the view models and never about the window. Any interface change needs a
 build plus a human look, and no number in this file changes that.
 
-### Two catalogue groups overlap
+### One catalogue row per device
 
-`bad_drivers.json` contains two groups sharing a `driverFile` and `hardwareIdPattern` with overlapping
-bugged versions (Pascal `DEV_1B80`, Ampere `DEV_2204`). Harmless because the most severe match wins, but
-the duplicate content should be merged to keep the catalogue readable.
+A row in `bad_drivers.json` is a device and a defect, so the same driver plus the same `hardwareIdPattern`
+may appear more than once only when the bugged versions are disjoint — `CC_0300` covers three separate
+NVIDIA defect eras that way, and `VEN_10DE*` covers two. Overlapping versions mean one device catalogued
+twice, which is how Pascal `DEV_1B80` and Ampere `DEV_2204` sat in the file until Wave 17 merged them. A
+duplicate was harmless at runtime (the most severe match wins) but not at the margin: it made the
+catalogue's counts ambiguous and let the same device be described two different ways. The self-test now
+fails on a repeated driver, pattern and version, so the ambiguity cannot come back silently.
