@@ -174,7 +174,23 @@ public sealed class Journal
             if (data.Originals is null) { data.Originals = new(); repaired = true; }
             if (data.Applied is null) { data.Applied = new(); repaired = true; }
             if (data.State is null) { data.State = new(); repaired = true; }
-            if (repaired) Log.Warn("Journal had null collections; treated them as empty.");
+            // The same repair, one level down, for the same reason. A damaged or hand-edited entry can
+            // carry "Target": null or "TweakId": null, and both are read straight through: OldestPerTarget
+            // calls Target.ToUpperInvariant(), and every TweakIds() caller (Cleanup.cs, Interrupts.cs,
+            // Power.cs) calls id.StartsWith, so a null there is a NullReferenceException in revert-all and
+            // in the cleanup planners instead of a refused entry. Coalesce to "" exactly like the
+            // collections above: an empty target is not a shape this app records, so
+            // JournalTargetValidator already refuses that one entry - # REFUSED in undo-all.ps1, a named
+            // error in revert-all - while every other entry and the journal's meaning stay untouched.
+            // A null in the array itself records nothing at all, so drop it rather than let the
+            // coalescing loop throw on it.
+            if (data.Originals.RemoveAll(o => o is null) > 0) repaired = true;
+            foreach (var entry in data.Originals)
+            {
+                if (entry.TweakId is null) { entry.TweakId = ""; repaired = true; }
+                if (entry.Target is null) { entry.Target = ""; repaired = true; }
+            }
+            if (repaired) Log.Warn("Journal had null collections or null entry fields; treated them as empty.");
 
             // Before any reader sees it. An older build's file is upgraded here or not at all.
             Migrate(data);
