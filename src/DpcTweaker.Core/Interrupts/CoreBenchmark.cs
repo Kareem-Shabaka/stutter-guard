@@ -361,8 +361,9 @@ public static class CoreBenchmark
             try
             {
                 EtwTraceCapture capture = etw.StopAndSummarize();
-                bool clean = (capture.ProcessTraceStatus == 0 || capture.ProcessTraceStatus == EtwDpcTracer.ErrorCtxClosePending)
-                             && capture.SamplesDropped == 0;
+
+                bool clean = EtwDpcTracer.IsClean(capture.ProcessTraceStatus, capture.SamplesDropped,
+                    capture.EventsLost, capture.RealTimeBuffersLost);
                 if (clean)
                 {
                     res.EtwUsed = true;
@@ -397,8 +398,9 @@ public static class CoreBenchmark
                 else
                 {
                     res.EtwUsed = false;
-                    res.EtwNote = $"Kernel ETW trace stopped with status 0x{capture.ProcessTraceStatus:X8} " +
-                                  $"and {capture.SamplesDropped} dropped sample(s), so the counter-based numbers are used.";
+                    res.EtwNote = $"Kernel ETW trace stopped with status 0x{capture.ProcessTraceStatus:X8}, " +
+                                  $"{capture.SamplesDropped} dropped sample(s), {capture.EventsLost} lost event(s) " +
+                                  $"and {capture.RealTimeBuffersLost} lost real-time buffer(s), so the counter-based numbers are used.";
                     Log.Warn("Core benchmark: " + res.EtwNote);
                 }
             }

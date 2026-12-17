@@ -6161,6 +6161,32 @@ Console.WriteLine("Kernel ETW: verified x64 layout");
         Console.WriteLine("  skip  the ETW layouts are x64 only and this self test is running as 32-bit");
 }
 
+Console.WriteLine("Kernel ETW: clean gate rejects any lost event or buffer");
+{
+    Check("ERROR_CTX_CLOSE_PENDING is the SDK value 7007", EtwDpcTracer.ErrorCtxClosePending == 7007);
+
+    int cleanCount = 0;
+    int nonCleanMisjudged = 0;
+    foreach (uint status in new[] { 0u, 7007u, 5u })
+    foreach (long dropped in new long[] { 0, 1 })
+    foreach (long lost in new long[] { 0, 1 })
+    foreach (long buffersLost in new long[] { 0, 1 })
+    {
+        bool expected = (status == 0 || status == 7007) && dropped == 0 && lost == 0 && buffersLost == 0;
+        bool actual = EtwDpcTracer.IsClean(status, dropped, lost, buffersLost);
+        if (expected) cleanCount++;
+        if (actual != expected) nonCleanMisjudged++;
+    }
+    Check("only status 0 and 7007 with every loss counter at zero are clean", cleanCount == 2, cleanCount.ToString());
+    Check("every non-clean status or loss combination returns false", nonCleanMisjudged == 0, nonCleanMisjudged.ToString());
+    Check("a clean status 0 trace with zero losses is clean", EtwDpcTracer.IsClean(0, 0, 0, 0));
+    Check("a close-pending trace with zero losses is clean", EtwDpcTracer.IsClean(7007, 0, 0, 0));
+    Check("an other-status trace is never clean", !EtwDpcTracer.IsClean(5, 0, 0, 0));
+    Check("a dropped sample makes the trace unclean", !EtwDpcTracer.IsClean(0, 1, 0, 0));
+    Check("a lost event makes the trace unclean", !EtwDpcTracer.IsClean(0, 0, 1, 0));
+    Check("a lost real-time buffer makes the trace unclean", !EtwDpcTracer.IsClean(0, 0, 0, 1));
+}
+
 // ---------------------------------------------------------------- ETW wired into the benchmark and planner
 
 Console.WriteLine("ETW-adjusted speed: exact overlap first, counter fallback otherwise");
