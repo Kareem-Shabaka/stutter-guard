@@ -6,7 +6,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/Kareem-Shabaka/stutter-guard/releases/download/v1.4.5/StutterGuard.exe",
-            "hash": "e4f001a8053e78f79f795dca6eff1c74a9928f7ea1daeeaac6a762a5fd6ad2cd"
+            "hash": "e58a9955d8743ca49a4016488aefac31f33dca91033ba8264dcd262e8372affb"
         }
     },
     "bin": "StutterGuard.exe",

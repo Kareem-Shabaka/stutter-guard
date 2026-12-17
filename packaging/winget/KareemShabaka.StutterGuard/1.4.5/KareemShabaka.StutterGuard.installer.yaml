@@ -9,6 +9,6 @@ ElevationRequirement: elevationRequired
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/Kareem-Shabaka/stutter-guard/releases/download/v1.4.5/StutterGuard.exe
-    InstallerSha256: E4F001A8053E78F79F795DCA6EFF1C74A9928F7EA1DAEEAAC6A762A5FD6AD2CD
+    InstallerSha256: E58A9955D8743CA49A4016488AEFAC31F33DCA91033BA8264DCD262E8372AFFB
 ManifestType: installer
 ManifestVersion: 1.9.0
