@@ -30,5 +30,6 @@ dpctweaker-task-*
 nul
 # Marketing / public-copy drafts live in the Obsidian vault, never in this public repo
 reddit-*.md
+StutterGuard-Video/
 # A build-provisioned reporting address. LOCAL ONLY - never commit, never paste, never screenshot.
 BuildSecrets.props
