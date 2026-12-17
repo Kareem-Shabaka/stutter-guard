@@ -60,7 +60,7 @@ public static class DriverAuditor
 
         // 3. Audit every node, whichever bus enumerated it. Until the scan supplied these, a rule for a
         //    USB audio interface, an audio processing component or a vendor root driver had nothing to
-        //    match: 22 of the 77 rules could not fire on any machine, and one of them targets a node
+        //    match: 22 of the 75 rules could not fire on any machine, and one of them targets a node
         //    that is present on the author's own board.
         foreach (var node in profile.PnpNodes)
         {
@@ -181,15 +181,6 @@ public static class DriverAuditor
         (string.Equals(entry.DriverFile, drvFile, StringComparison.OrdinalIgnoreCase) ||
          (service is not null && string.Equals(entry.DriverFile, service + ".sys", StringComparison.OrdinalIgnoreCase)));
 
-    /// <summary>
-    /// True when the rule's pattern equals one identifier, as an INF glob. Deliberately a comparison
-    /// and not a search: the start-with and contains fallbacks this replaces matched a Realtek audio
-    /// rule (SWC\VEN_10EC&amp;SID_0001) against a Realtek Ethernet card (PCI\VEN_10EC&amp;DEV_8126),
-    /// because the card's identifier happens to contain "10EC".
-    /// </summary>
-    public static bool MatchesHwidPattern(string pattern, string hwid) =>
-        !string.IsNullOrWhiteSpace(hwid) && DriverMatcher.MatchesAny(pattern, new[] { hwid }, null, null);
-
     internal static int SeverityRank(string? severity) => severity switch
     {
         "Critical" => 3,
@@ -205,12 +196,21 @@ public static class DriverAuditor
     /// </summary>
     internal static bool MatchesVersionComponents(string installed, string wanted)
     {
-        static List<int> Parts(string s) =>
-            Regex.Split(s, @"[^\d]+").Where(x => x.Length > 0)
-                 .Select(x => int.TryParse(x, out int n) ? n : -1).ToList();
+        // SG-E-08: a component that overflows int is unparsable and therefore incomparable.
+        // Mapping every such component to -1 made distinct values compare equal (a wildcard).
+        static bool TryParts(string s, out List<int> parts)
+        {
+            parts = new List<int>();
+            foreach (var x in Regex.Split(s, @"[^\d]+"))
+            {
+                if (x.Length == 0) continue;
+                if (!int.TryParse(x, out int n)) return false;
+                parts.Add(n);
+            }
+            return true;
+        }
 
-        var a = Parts(installed ?? "");
-        var b = Parts(wanted ?? "");
+        if (!TryParts(installed ?? "", out var a) || !TryParts(wanted ?? "", out var b)) return false;
         if (b.Count == 0 || a.Count == 0 || b.Count > a.Count) return false;
 
         bool suffix = true;
@@ -389,9 +389,20 @@ public static class DriverAuditor
         v1 = NormalizeVersion(v1, driverFile);
         v2 = NormalizeVersion(v2, driverFile);
 
-        var p1 = Regex.Split(v1, @"[^\d]+").Where(s => !string.IsNullOrEmpty(s)).Select(s => int.TryParse(s, out int n) ? n : -1).ToList();
-        var p2 = Regex.Split(v2, @"[^\d]+").Where(s => !string.IsNullOrEmpty(s)).Select(s => int.TryParse(s, out int n) ? n : -1).ToList();
+        // SG-E-08: an overflowing/unparsable component makes the comparison incomparable, not equal.
+        static bool TryParts(string s, out List<int> parts)
+        {
+            parts = new List<int>();
+            foreach (var x in Regex.Split(s, @"[^\d]+"))
+            {
+                if (x.Length == 0) continue;
+                if (!int.TryParse(x, out int n)) return false;
+                parts.Add(n);
+            }
+            return true;
+        }
 
+        if (!TryParts(v1, out var p1) || !TryParts(v2, out var p2)) return false;
         if (p1.Count == 0 || p2.Count == 0) return false;
 
         int len = Math.Max(p1.Count, p2.Count);
