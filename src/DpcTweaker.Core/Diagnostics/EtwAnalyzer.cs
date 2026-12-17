@@ -333,8 +333,8 @@ public static class EtwAnalyzer
     /// DPC that began before the window and ended inside it contributes only the part that overlaps, so a
     /// benchmark can subtract kernel time from its own measurements without double counting or crediting
     /// work that finished first. HadExternalEvent is the question a caller cannot answer from the total
-    /// alone: an event that touches the window only at its edge contributes no microseconds but did
-    /// still run on that core.
+    /// alone: it is true only for an event that shares a non-zero span with the window, so an event that
+    /// merely touches the window at its edge is excluded from both the microseconds and the flag.
     /// </para>
     /// </summary>
     public static (double TotalOverlapUs, bool HadExternalEvent) OverlapSummary(
