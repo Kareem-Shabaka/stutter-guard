@@ -243,8 +243,8 @@ public sealed class HomePageViewModel : PageViewModel
     public RelayCommand RunTriageCommand { get; }
 
     /// <summary>
-    /// Samples displays and DPC counters for about a second and reports what no tweak can fix.
-    /// Deliberately a button, not a startup scan: the sample costs a second and is only useful
+    /// Samples displays and DPC counters for one window and reports what no tweak can fix.
+    /// Deliberately a button, not a startup scan: the sample costs the window and is only useful
     /// when someone is actually chasing a stutter.
     /// </summary>
     private async Task RunTriageAsync()
@@ -259,9 +259,7 @@ public sealed class HomePageViewModel : PageViewModel
             Triage.Clear();
             foreach (var f in found) Triage.Add(f);
             OnPropertyChanged(nameof(HasTriage));
-            TriageMessage = found.Count == 0
-                ? "Nothing found that would cost DPC latency on this machine."
-                : $"{found.Count} cost(s) found. Each one is a property of this machine; none is something Stutter Guard changes.";
+            TriageMessage = DescribeTriage(found, TweakEngine.TriageSampleWindow);
         }
         catch (Exception ex)
         {
@@ -273,6 +271,24 @@ public sealed class HomePageViewModel : PageViewModel
             Busy = false;
             RunTriageCommand.Refresh();
         }
+    }
+
+    /// <summary>
+    /// The line under the findings list. It names the window the figures were measured over, because an
+    /// empty result is a statement about one sample rather than about the machine: a quiet desktop has no
+    /// interrupt work to find, and work that comes and goes is only visible while it runs. Saying that is
+    /// what separates a valid idle result from a scan that did not work.
+    /// </summary>
+    public static string DescribeTriage(IReadOnlyList<TriageFinding> findings, TimeSpan window)
+    {
+        if (findings.Count > 0)
+            return $"{findings.Count} cost(s) found. Each one is a property of this machine; none is something Stutter Guard changes.";
+
+        int seconds = Math.Max(1, (int)Math.Round(window.TotalSeconds));
+        string sample = seconds == 1 ? "one-second sample" : $"{seconds}-second sample";
+        return $"Nothing crossed these thresholds in a {sample}. An idle machine has nothing to find here, and " +
+               "interrupt work that comes and goes is only visible while it is running - press Check this PC " +
+               "again while the stutter is happening.";
     }
 
     // ---------------------------------------------------------------- driver latency trace (ETW)

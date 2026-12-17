@@ -394,12 +394,27 @@ public sealed class TweakEngine
     public IReadOnlyList<MpoFinding> MpoOverrides() => MpoOverride.Find(Profile);
 
     /// <summary>
+    /// The window <see cref="Triage"/> samples DPC counters over, and the window every figure on that
+    /// screen is measured against.
+    /// <para>
+    /// Three seconds, because of what the sample is for: a stutter is intermittent interrupt work, and a
+    /// one-second window only sees the bursts that happen to land inside that one second - so the same
+    /// idle machine answers differently from one press to the next. Three seconds covers several burst
+    /// cycles, which is what makes the answer repeatable. It costs nothing but the wait: the scan runs off
+    /// the UI thread, and every threshold it applies is either a share of the same window or a per-second
+    /// rate divided by it (<see cref="CpuRates.Between"/>), so a longer window averages more cycles without
+    /// moving any threshold.
+    /// </para>
+    /// </summary>
+    public static readonly TimeSpan TriageSampleWindow = TimeSpan.FromSeconds(3);
+
+    /// <summary>
     /// Latency costs on this machine that no tweak can remove, with the display and DPC evidence
-    /// behind each one. Read-only; samples DPC counters for about a second.
+    /// behind each one. Read-only; samples DPC counters for <see cref="TriageSampleWindow"/>.
     /// </summary>
     public IReadOnlyList<TriageFinding> Triage(TimeSpan? sample = null)
     {
-        var window = sample ?? TimeSpan.FromSeconds(1);
+        var window = sample ?? TriageSampleWindow;
         var displays = Displays.Active();
 
         IReadOnlyList<CpuRates>? rates = null;
