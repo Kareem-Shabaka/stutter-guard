@@ -284,6 +284,18 @@ public static class AffinityPlanner
         // Which physical cores are P-cores, so the per-device note can describe the placement.
         var pCoreIds = hybrid ? cores.Where(c => c.Eff == maxEff).Select(c => c.Id).ToHashSet() : new HashSet<int>();
 
+        // A CPU can have nothing to hand out: a hybrid with one P-core and only L3-less E-cores keeps
+        // CPU 0 free and leaves the pool empty, because the relax branch above only runs when there is a
+        // second reservation to relax. An empty pool is answered the way the impossible topologies above
+        // are - no plan, with the reason shown in its place - because the assignment loop indexes it.
+        if (candidates.Count == 0)
+            return new AffinityPlan
+            {
+                Applicable = false,
+                NotApplicableReason = $"No core is free for device interrupts: {CpuTopology.FormatCpus(core0.Threads)} stays reserved, " +
+                                      "and every other core has no L3 of its own, so a device pinned there would pay a cache miss on every interrupt.",
+            };
+
         var order = Order(devices, notes, candidates.Count);
         var assignments = Assign(order, candidates, cores, hybrid, keepValidPins, hybridPolicy, pCoreIds);
         if (assignments.Any(a => a.Kept))
