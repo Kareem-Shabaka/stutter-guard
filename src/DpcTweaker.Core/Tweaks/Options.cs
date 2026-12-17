@@ -255,8 +255,94 @@ public sealed class AppOptions
                 }
             }
             catch { /* genuinely unreadable: defaults, which is what the old code did too */ }
+
+            // A file from a newer build may carry an enum name (or another value) this build does
+            // not know yet. Skip only the members it cannot read, so every recognised choice
+            // survives; treating one unknown value as a corrupt file would discard all of them.
+            try
+            {
+                var partial = LoadSkippingUnreadable(s);
+                if (partial is not null && partial.UserChosen) return partial;
+            }
+            catch { /* genuinely unreadable: defaults below */ }
         }
         return DefaultsFor(p);
+    }
+
+    /// <summary>
+    /// Reads the current shape one member at a time, dropping only the members this build cannot
+    /// convert (a newer build's enum name, a field whose shape changed). The rest of the file keeps
+    /// its meaning, which is the continuity rule: one unrecognised value must never reset every
+    /// option the user chose.
+    /// </summary>
+    private static AppOptions? LoadSkippingUnreadable(string s)
+    {
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(s); }
+        catch (JsonException) { return null; }
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+
+            using var buffer = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                writer.WriteStartObject();
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (prop.NameEquals(nameof(AppOptions.Presets)) && prop.Value.ValueKind == JsonValueKind.Object)
+                    {
+                        // A per-tab map survives one tab's unknown tier: keep the entries this build
+                        // can read so the other tabs keep their own choice.
+                        writer.WritePropertyName(prop.Name);
+                        writer.WriteStartObject();
+                        foreach (var entry in prop.Value.EnumerateObject())
+                            if (Readable(prop.Name, entry.Value, entry.Name)) entry.WriteTo(writer);
+                        writer.WriteEndObject();
+                        continue;
+                    }
+                    if (Readable(prop.Name, prop.Value)) prop.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+            }
+
+            try
+            {
+                var o = JsonSerializer.Deserialize<AppOptions>(buffer.ToArray(), Json);
+                if (o is not null) o.NormalizePresets();
+                return o;
+            }
+            catch { return null; }
+        }
+    }
+
+    /// <summary>True when the strict current reader can read this one member on its own.</summary>
+    private static bool Readable(string name, JsonElement value, string? key = null)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WritePropertyName(name);
+            if (key is null)
+            {
+                value.WriteTo(writer);
+            }
+            else
+            {
+                writer.WriteStartObject();
+                writer.WritePropertyName(key);
+                value.WriteTo(writer);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+        }
+        try
+        {
+            JsonSerializer.Deserialize<AppOptions>(buffer.ToArray(), Json);
+            return true;
+        }
+        catch { return false; }
     }
 
     /// <summary>
