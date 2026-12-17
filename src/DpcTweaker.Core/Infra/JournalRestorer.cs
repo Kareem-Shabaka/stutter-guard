@@ -350,13 +350,23 @@ public static class JournalRestorer
 
     private static string PsValue(string valueKind, string data) => valueKind switch
     {
-        nameof(RegistryValueKind.DWord) => unchecked((int)uint.Parse(data, CultureInfo.InvariantCulture)).ToString(CultureInfo.InvariantCulture),
-        nameof(RegistryValueKind.QWord) => unchecked((long)ulong.Parse(data, CultureInfo.InvariantCulture)).ToString(CultureInfo.InvariantCulture),
+        nameof(RegistryValueKind.DWord) => DwordLiteral(data),
+        nameof(RegistryValueKind.QWord) => QwordLiteral(data),
         nameof(RegistryValueKind.Binary) => BinaryLiteral(data),
         nameof(RegistryValueKind.None) => BinaryLiteral(data),
         nameof(RegistryValueKind.MultiString) => "@(" + string.Join(",", ((string[])RegValue.Deserialize(RegistryValueKind.MultiString, data)).Select(PowerShellBridge.Quote)) + ")",
         _ => PowerShellBridge.Quote(data),
     };
+
+    private static string DwordLiteral(string data) =>
+        uint.TryParse(data, NumberStyles.None, CultureInfo.InvariantCulture, out uint value)
+            ? unchecked((int)value).ToString(CultureInfo.InvariantCulture)
+            : PowerShellBridge.Quote(data);
+
+    private static string QwordLiteral(string data) =>
+        ulong.TryParse(data, NumberStyles.None, CultureInfo.InvariantCulture, out ulong value)
+            ? unchecked((long)value).ToString(CultureInfo.InvariantCulture)
+            : PowerShellBridge.Quote(data);
 
     private static string BinaryLiteral(string data)
     {

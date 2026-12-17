@@ -64,8 +64,15 @@ public readonly record struct RegValue(bool Exists, RegistryValueKind Kind, obje
 
     public static object Deserialize(RegistryValueKind kind, string data) => kind switch
     {
-        RegistryValueKind.DWord => unchecked((int)uint.Parse(data, CultureInfo.InvariantCulture)),
-        RegistryValueKind.QWord => unchecked((long)ulong.Parse(data, CultureInfo.InvariantCulture)),
+        // DWORD/QWORD are recorded as unsigned decimal text. Tolerate a malformed record the same
+        // way REG_NONE does rather than throwing: JournalTargetValidator refuses it before the
+        // restorer or undo script can use it, so keep a direct call from crashing.
+        RegistryValueKind.DWord => uint.TryParse(data, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint dw)
+            ? unchecked((int)dw)
+            : data,
+        RegistryValueKind.QWord => ulong.TryParse(data, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong qw)
+            ? unchecked((long)qw)
+            : data,
         RegistryValueKind.Binary => Convert.FromHexString(data),
         // Tolerate a non-hex record rather than throwing away the value on the way back out.
         RegistryValueKind.None => data.Length == 0
