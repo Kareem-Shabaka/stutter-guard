@@ -26,6 +26,18 @@ public sealed record EtwTraceCapture(
     /// so an empty summary must be read as "the trace failed", not as "the machine is quiet".
     /// </summary>
     public uint ProcessTraceStatus { get; init; }
+
+    /// <summary>
+    /// Events the kernel session lost before they reached this consumer, from the session properties
+    /// returned when the trace stopped. Non-zero means the raw samples are incomplete.
+    /// </summary>
+    public long EventsLost { get; init; }
+
+    /// <summary>
+    /// Real-time buffers the session dropped because this consumer could not keep up, from the same
+    /// session properties. Non-zero means events are missing from the trace.
+    /// </summary>
+    public long RealTimeBuffersLost { get; init; }
 }
 
 /// <summary>
@@ -81,6 +93,13 @@ public sealed class EtwDpcTracer : IDisposable
 
     /// <summary>Verified x64 size of EVENT_RECORD.</summary>
     public const int EventRecordSize = 112;
+
+    /// <summary>
+    /// ERROR_CTX_CLOSE_PENDING, what ProcessTrace returns when another thread stops the session it is
+    /// consuming: a close is pending, so it is a clean stop and not a failed trace.
+    /// winerror.h: <c>#define ERROR_CTX_CLOSE_PENDING          7007L</c>
+    /// </summary>
+    public const uint ErrorCtxClosePending = 7007;
 
     private const uint EventTraceRealTimeMode = 0x00000100;
     private const uint EventTraceSystemLoggerMode = 0x02000000;
@@ -200,6 +219,18 @@ public sealed class EtwDpcTracer : IDisposable
     public uint ProcessTraceStatus { get; private set; }
 
     /// <summary>
+    /// The clean gate for a finished trace: it is clean only when ProcessTrace ended normally (or on
+    /// the close-pending stop) and nothing was dropped at any layer. Any lost sample, event, or buffer
+    /// means the trace is incomplete and must not be trusted as a measurement.
+    /// </summary>
+    public static bool IsClean(uint processTraceStatus, long samplesDropped, long eventsLost,
+        long realTimeBuffersLost) =>
+        (processTraceStatus == 0 || processTraceStatus == ErrorCtxClosePending)
+        && samplesDropped == 0
+        && eventsLost == 0
+        && realTimeBuffersLost == 0;
+
+    /// <summary>
     /// Stops the session and returns the summary plus the raw samples. Safe to call once; further calls
     /// return the same data because the session is already stopped.
     /// </summary>
@@ -207,6 +238,24 @@ public sealed class EtwDpcTracer : IDisposable
     {
         long stopQpc = Stopwatch.GetTimestamp();
         StopSession();
+
+        // ControlTraceW updated the session properties on stop, including the loss counters.
+        uint eventsLost = 0;
+        uint realTimeBuffersLost = 0;
+        IntPtr properties = _properties;
+        if (properties != IntPtr.Zero)
+        {
+            try
+            {
+                EVENT_TRACE_PROPERTIES stats = Marshal.PtrToStructure<EVENT_TRACE_PROPERTIES>(properties);
+                eventsLost = stats.EventsLost;
+                realTimeBuffersLost = stats.RealTimeBuffersLost;
+            }
+            catch
+            {
+                // Unreadable properties leave the counters at zero; the status check still governs.
+            }
+        }
 
         EtwSample[] samples;
         int dropped;
@@ -221,6 +270,8 @@ public sealed class EtwDpcTracer : IDisposable
         return new EtwTraceCapture(summary, samples, _qpcFrequency, elapsed, dropped)
         {
             ProcessTraceStatus = this.ProcessTraceStatus,
+            EventsLost = eventsLost,
+            RealTimeBuffersLost = realTimeBuffersLost,
         };
     }
 

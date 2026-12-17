@@ -176,12 +176,6 @@ public static class CoreBenchmark
     private const int THREAD_PRIORITY_NORMAL = 0;
     private const int THREAD_PRIORITY_TIME_CRITICAL = 15;
 
-    /// <summary>
-    /// ERROR_CTX_CLOSE_PENDING (7000): ProcessTrace's normal return when another thread closes the
-    /// session it is consuming. It is a clean stop, not a failed trace.
-    /// </summary>
-    private const uint ErrorCtxClosePending = 7000;
-
     private static ulong _sink;
 
     /// <summary>The first thread of every physical core in processor group 0.</summary>
@@ -367,8 +361,8 @@ public static class CoreBenchmark
             try
             {
                 EtwTraceCapture capture = etw.StopAndSummarize();
-                bool clean = (capture.ProcessTraceStatus == 0 || capture.ProcessTraceStatus == ErrorCtxClosePending)
-                             && capture.SamplesDropped == 0;
+                bool clean = EtwDpcTracer.IsClean(capture.ProcessTraceStatus, capture.SamplesDropped,
+                    capture.EventsLost, capture.RealTimeBuffersLost);
                 if (clean)
                 {
                     res.EtwUsed = true;
@@ -403,8 +397,9 @@ public static class CoreBenchmark
                 else
                 {
                     res.EtwUsed = false;
-                    res.EtwNote = $"Kernel ETW trace stopped with status 0x{capture.ProcessTraceStatus:X8} " +
-                                  $"and {capture.SamplesDropped} dropped sample(s), so the counter-based numbers are used.";
+                    res.EtwNote = $"Kernel ETW trace stopped with status 0x{capture.ProcessTraceStatus:X8}, " +
+                                  $"{capture.SamplesDropped} dropped sample(s), {capture.EventsLost} lost event(s) " +
+                                  $"and {capture.RealTimeBuffersLost} lost real-time buffer(s), so the counter-based numbers are used.";
                     Log.Warn("Core benchmark: " + res.EtwNote);
                 }
             }
