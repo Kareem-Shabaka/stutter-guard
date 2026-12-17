@@ -916,7 +916,7 @@ public sealed class HomePageViewModel : PageViewModel
         {
             _main.Ui.Inform("Nothing was sent",
                 "No reporting address is set, so feedback cannot be uploaded. The hardware report can still be saved " +
-                "with Save report on Home, and issues can be reported at github.com/Kareem-Shabaka/stutter-guard/issues.");
+                "with Save scan report on Home, and issues can be reported at github.com/Kareem-Shabaka/stutter-guard/issues.");
             return;
         }
 
