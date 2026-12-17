@@ -58,12 +58,6 @@ public static class Kernel
         return (s.BatteryFlag & 128) == 0;
     }
 
-    public static bool? OnAcPower()
-    {
-        if (!GetSystemPowerStatus(out var s)) return null;
-        return s.ACLineStatus switch { 0 => false, 1 => true, _ => null };
-    }
-
     /// <summary>Timer resolution in 100-ns units: (coarsest, finest, current).</summary>
     public static (uint Min, uint Max, uint Current)? TimerResolution()
     {
