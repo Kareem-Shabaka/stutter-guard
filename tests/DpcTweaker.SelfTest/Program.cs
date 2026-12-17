@@ -1764,6 +1764,99 @@ Console.WriteLine("SG-E-03: a two-value tweak that fails after its first write k
     }
 }
 
+Console.WriteLine("SG-E-09: a power setting that fails after the AC write keeps AC's before-state");
+{
+    string dir = Path.Combine(Path.GetTempPath(), "dpc-power-ac-dc-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string savedDir = Paths.DataDir;
+    Paths.DataDir = dir;
+    try
+    {
+        var def = PowerSettings.All.First(d => d.Key == "usb.selective-suspend");
+        var options = new AppOptions { PlanTarget = PlanTargetKind.Balanced, ApplyOnBattery = true };
+        var j = new Journal(Path.Combine(dir, "journal.json"));
+        var profile = new SystemProfile
+        {
+            Windows = new WindowsInfo("Windows 11 Pro", "26H2", 26300, 9711, "Professional"),
+            CpuName = "Test CPU", CpuVendor = "AMD",
+            Cpu = Topo(Enumerable.Range(0, 4).Select(c => (new[] { c * 2, c * 2 + 1 }, (byte)0)), new[] { (0xFFUL, 32u << 20) }),
+            FormFactor = FormFactor.Desktop, FormFactorEvidence = "",
+            Gpus = Array.Empty<GpuInfo>(),
+            Security = new SecurityInfo(0, false, false),
+            Software = new SoftwareInfo(),
+        };
+        var engine = new TweakEngine(profile, j);
+        var target = new PowerPlanTarget(j, () => options);
+        // Balanced always exists, and Ensure() neither creates nor renames a plan for it, so the row
+        // runs against a real plan GUID while every read and write goes to the fake below.
+        Guid plan = PowerApi.Balanced;
+        string acTarget = JournalRestorer.PowerTarget(plan, def.Sub, def.Setting, false);
+        string dcTarget = JournalRestorer.PowerTarget(plan, def.Sub, def.Setting, true);
+        string undoTarget = $"{plan} {def.Sub} {def.Setting}";
+
+        PowerSettingTweak Row(string id, IPowerSettingIo io) => new(
+            new TweakInfo { Id = id, Module = "Power", Title = def.Title, NeedsReboot = false },
+            j, def, target, () => options, io);
+
+        // ---- (1) the AC value lands, the DC write throws: the gap this closes ----
+        var dcIo = new FakePowerIo(ac: 1, dc: 1) { ThrowOnWriteDc = true };
+        var failedDc = engine.Apply(new[] { Row("power.test.ac-dc", dcIo) });
+        Check("a power row that fails on the DC write reports the error", failedDc.Count == 1 && !failedDc[0].Ok);
+        Check("only the AC value reached the system", dcIo.Writes.SequenceEqual(new[] { "AC=0" }), string.Join(",", dcIo.Writes));
+        var keptDc = j.OriginalsFor("power.test.ac-dc");
+        Check("the journal keeps the AC before-state that the failed write left live",
+            keptDc.Count == 1 && keptDc[0].Target == acTarget, string.Join(",", keptDc.Select(o => o.Target)));
+        Check("the kept AC record still holds the original value", keptDc.Count == 1 && keptDc[0].Data == "1");
+        Check("the battery value that was never written is dropped, not kept as a phantom",
+            !keptDc.Any(o => o.Target == dcTarget));
+        Check("the failed power row is not marked applied", !j.IsApplied("power.test.ac-dc"));
+        Check("the kept AC record is durable, not just in memory",
+            new Journal(Path.Combine(dir, "journal.json")).OriginalsFor("power.test.ac-dc").Count == 1);
+        string undoDc = File.ReadAllText(Paths.UndoAllScript);
+        Check("undo-all.ps1 can still put the AC value back",
+            undoDc.Contains($"powercfg /setacvalueindex {undoTarget} 1", StringComparison.Ordinal), undoDc);
+        Check("undo-all.ps1 says nothing about the battery value that was never written",
+            !undoDc.Contains($"/setdcvalueindex {undoTarget}", StringComparison.Ordinal), undoDc);
+
+        // ---- (2) both values land, then the AC read-back shows the platform clamped what it took ----
+        var clampIo = new FakePowerIo(ac: 1, dc: 1) { ClampAc = true };
+        var failedClamp = engine.Apply(new[] { Row("power.test.clamp", clampIo) });
+        Check("a power row whose AC read-back is clamped reports the error", failedClamp.Count == 1 && !failedClamp[0].Ok);
+        var keptClamp = j.OriginalsFor("power.test.clamp");
+        Check("the values the clamp read-back left live both keep their before-state",
+            keptClamp.Count == 2 && keptClamp.Any(o => o.Target == acTarget) && keptClamp.Any(o => o.Target == dcTarget),
+            string.Join(",", keptClamp.Select(o => o.Target + "=" + o.Data)));
+        Check("...and both still hold the original value", keptClamp.All(o => o.Data == "1"));
+        Check("the failed clamp row is not marked applied", !j.IsApplied("power.test.clamp"));
+        string undoClamp = File.ReadAllText(Paths.UndoAllScript);
+        Check("undo-all.ps1 covers both values the clamp left live",
+            undoClamp.Contains($"powercfg /setacvalueindex {undoTarget} 1", StringComparison.Ordinal) &&
+            undoClamp.Contains($"powercfg /setdcvalueindex {undoTarget} 1", StringComparison.Ordinal), undoClamp);
+
+        // ---- (3) the happy path: both values land and both before-states survive ----
+        var okIo = new FakePowerIo(ac: 1, dc: 1);
+        var applied = engine.Apply(new[] { Row("power.test.both", okIo) });
+        Check("the power row applies", applied.Count == 1 && applied[0].Ok, applied[0].Error ?? "");
+        Check("both the AC and the DC value were written", okIo.Writes.SequenceEqual(new[] { "AC=0", "DC=0" }), string.Join(",", okIo.Writes));
+        var keptOk = j.OriginalsFor("power.test.both");
+        Check("both before-states are recorded",
+            keptOk.Count == 2 && keptOk.Any(o => o.Target == acTarget) && keptOk.Any(o => o.Target == dcTarget),
+            string.Join(",", keptOk.Select(o => o.Target)));
+        Check("the applied power row is marked applied", j.IsApplied("power.test.both"));
+        string undoOk = File.ReadAllText(Paths.UndoAllScript);
+        Check("undo-all.ps1 reverses both the AC and the DC value",
+            undoOk.Contains($"powercfg /setacvalueindex {undoTarget} 1", StringComparison.Ordinal) &&
+            undoOk.Contains($"powercfg /setdcvalueindex {undoTarget} 1", StringComparison.Ordinal), undoOk);
+        Check("the power pair survives a reload",
+            new Journal(Path.Combine(dir, "journal.json")).OriginalsFor("power.test.both").Count == 2);
+    }
+    finally
+    {
+        Paths.DataDir = savedDir;
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
+
 Console.WriteLine("Wave 1 (F2.5 / F2.6 / F2.7 / F2.8 / F2.9)");
 {
     string dataDir = Path.Combine(Path.GetTempPath(), "dpc-misc-" + Guid.NewGuid().ToString("N"));
@@ -7035,6 +7128,48 @@ internal sealed class FakeTwoValueTweak : TweakBase
         ctx.Journal.RecordOriginal(Info.Id, "reg", _key + "|" + name, true, "DWord", "1");
         Written.Add(name);                       // the write reached the system
         ctx.Journal.MarkWritten(Info.Id, "reg", _key + "|" + name);
+    }
+}
+
+/// <summary>
+/// The AC/DC IO of one power setting row, faked so <see cref="PowerSettingTweak.Apply"/> can be driven
+/// through the real journal and the real undo-all.ps1 without a live power plan. A write makes the value
+/// read back the way Windows would, so the row's own read-back check sees what actually took effect.
+/// </summary>
+internal sealed class FakePowerIo : IPowerSettingIo
+{
+    private uint _ac;
+    private uint _dc;
+
+    public FakePowerIo(uint ac, uint dc)
+    {
+        _ac = ac;
+        _dc = dc;
+    }
+
+    /// <summary>The DC write throws after the AC write has already landed.</summary>
+    public bool ThrowOnWriteDc { get; init; }
+
+    /// <summary>Windows clamps the AC value: the read-back disagrees with what was written.</summary>
+    public bool ClampAc { get; init; }
+
+    /// <summary>The writes that actually reached the "system", in order.</summary>
+    public List<string> Writes { get; } = new();
+
+    public uint? ReadAc(Guid plan, Guid sub, Guid setting) => _ac;
+    public uint? ReadDc(Guid plan, Guid sub, Guid setting) => _dc;
+
+    public void WriteAc(Guid plan, Guid sub, Guid setting, uint value)
+    {
+        Writes.Add("AC=" + value);
+        _ac = ClampAc ? value + 1 : value;
+    }
+
+    public void WriteDc(Guid plan, Guid sub, Guid setting, uint value)
+    {
+        if (ThrowOnWriteDc) throw new InvalidOperationException("simulated failure after the AC write");
+        Writes.Add("DC=" + value);
+        _dc = value;
     }
 }
 
