@@ -992,7 +992,7 @@ public class ModulePageViewModel : PageViewModel
         Presets = Enum.GetValues<TweakPreset>()
             .Select(x => new Choice<TweakPreset>(x, TweakPresetSelector.Label(x), TweakPresetSelector.Description(x)))
             .ToList();
-        SetPresetCommand = new RelayCommand(() => ApplyPreset());
+        SetPresetCommand = new RelayCommand(() => _ = ApplyPreset());
     }
 
     public string Module => _module;
@@ -1236,7 +1236,7 @@ public class ModulePageViewModel : PageViewModel
     /// reverted value comes from the journal, so the whole switch is undoable in the usual way.
     /// </para>
     /// </summary>
-    private async void ApplyPreset()
+    private async Task ApplyPreset()
     {
         var engine = _main.Engine;
         if (engine is null || PresetChoice is null) return;
