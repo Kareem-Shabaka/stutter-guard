@@ -3,8 +3,8 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![.NET 10.0](https://img.shields.io/badge/.NET-10.0%20(LTS)-purple.svg)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078d4.svg)](https://microsoft.com/windows)
-[![Version](https://img.shields.io/badge/Version-1.4.3-brightgreen.svg)](https://github.com/Kareem-Shabaka/stutter-guard/releases)
-[![Tests](https://img.shields.io/badge/self--tests-1%2C599%20passing-success.svg)](tests/DpcTweaker.SelfTest)
+[![Version](https://img.shields.io/badge/Version-1.4.5-brightgreen.svg)](https://github.com/Kareem-Shabaka/stutter-guard/releases)
+[![Tests](https://img.shields.io/badge/self--tests-1%2C923%20passing-success.svg)](tests/DpcTweaker.SelfTest)
 [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Kareem-Shabaka)
 [![Patreon](https://img.shields.io/badge/Patreon-Support-FF424D?logo=patreon&logoColor=white)](https://patreon.com/StutterGuard)
 [![YouTube](https://img.shields.io/badge/YouTube-48s%20Overview-FF0000?logo=youtube&logoColor=white)](https://youtu.be/hSQf3agqU3s)
@@ -21,7 +21,7 @@ network) to a dedicated first-thread core - keeping CPU 0/1 clear on every syste
 V-Cache CCD or P-cores free of devices on split-topology CPUs. Every change is journalled before it
 runs, so you can revert all of it, even from Safe Mode.**
 
-[![Download Stutter Guard 1.4.3](https://img.shields.io/badge/Download-Stutter%20Guard%201.4.3-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Kareem-Shabaka/stutter-guard/releases/latest)
+[![Download Stutter Guard 1.4.5](https://img.shields.io/badge/Download-Stutter%20Guard%201.4.5-2ea44f?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Kareem-Shabaka/stutter-guard/releases/latest)
 [![Sponsor Stutter Guard](https://img.shields.io/badge/Sponsor%20on%20GitHub-%E2%9D%A4-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Kareem-Shabaka)
 [![Support on Patreon](https://img.shields.io/badge/Support%20on-Patreon-FF424D?style=for-the-badge&logo=patreon&logoColor=white)](https://patreon.com/StutterGuard)
 [![Watch 48s Overview](https://img.shields.io/badge/Watch-48s%20Overview-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/hSQf3agqU3s)
@@ -312,7 +312,7 @@ What it measures and changes, and where that stops:
 
 ```powershell
 dotnet build -c Release
-dotnet run --project tests/DpcTweaker.SelfTest -c Release   # 1,734 assertions
+dotnet run --project tests/DpcTweaker.SelfTest -c Release   # 1,923 assertions
 build.cmd                                                    # publish\StutterGuard.exe
 build.cmd --verify-repro                                     # prove two clean builds match
 ```
@@ -339,7 +339,8 @@ docs/                  measurement method, architecture, release notes
 
 ## Releases
 
-- [v1.4.3](docs/releases/RELEASE_NOTES_v1.4.3.md) - current
+- [v1.4.5](docs/releases/RELEASE_NOTES_v1.4.5.md) - current
+- [v1.4.3](docs/releases/RELEASE_NOTES_v1.4.3.md)
 - [v1.4.2](docs/releases/RELEASE_NOTES_v1.4.2.md)
 - [v1.4.1](docs/releases/RELEASE_NOTES_v1.4.1.md)
 - [v1.4.0](docs/releases/RELEASE_NOTES_v1.4.0.md) - superseded (see 1.4.1)

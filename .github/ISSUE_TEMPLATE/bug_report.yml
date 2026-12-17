@@ -6,7 +6,7 @@ body:
     id: version
     attributes:
       label: Stutter Guard version
-      placeholder: "e.g. 1.4.3"
+      placeholder: "e.g. 1.4.5"
     validations:
       required: true
 

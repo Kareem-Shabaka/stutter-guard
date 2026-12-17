@@ -14,7 +14,7 @@ body:
     id: os
     attributes:
       label: Windows version & Stutter Guard version
-      placeholder: "e.g. Windows 11 24H2, Stutter Guard 1.4.3"
+      placeholder: "e.g. Windows 11 24H2, Stutter Guard 1.4.5"
     validations:
       required: true
 
