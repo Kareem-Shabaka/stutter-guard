@@ -1857,6 +1857,99 @@ Console.WriteLine("SG-E-09: a power setting that fails after the AC write keeps 
     }
 }
 
+Console.WriteLine("SG-E-10: a registry value that reads back different keeps its before-state");
+{
+    string dir = Path.Combine(Path.GetTempPath(), "dpc-regvalue-readback-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string savedDir = Paths.DataDir;
+    Paths.DataDir = dir;
+    try
+    {
+        // Under an audited root, so a recorded target passes JournalTargetValidator and reaches
+        // undo-all.ps1. The key never exists and every read and write goes to the fake below, so
+        // nothing here touches the live registry.
+        const string key = @"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\StutterGuardSelfTest";
+        const string undoKey = "Registry::HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\StutterGuardSelfTest";
+
+        var j = new Journal(Path.Combine(dir, "journal.json"));
+        var profile = new SystemProfile
+        {
+            Windows = new WindowsInfo("Windows 11 Pro", "26H2", 26300, 9711, "Professional"),
+            CpuName = "Test CPU", CpuVendor = "AMD",
+            Cpu = Topo(Enumerable.Range(0, 4).Select(c => (new[] { c * 2, c * 2 + 1 }, (byte)0)), new[] { (0xFFUL, 32u << 20) }),
+            FormFactor = FormFactor.Desktop, FormFactorEvidence = "",
+            Gpus = Array.Empty<GpuInfo>(),
+            Security = new SecurityInfo(0, false, false),
+            Software = new SoftwareInfo(),
+        };
+        var engine = new TweakEngine(profile, j);
+
+        // The real RegistryValueTweak against a faked registry: null target means "remove the value",
+        // which is the same row MpoOverride builds for DisableOverlays.
+        RegistryValueTweak Row(string id, string name, FakeRegistryValueIo io, object? target) => new(
+            new TweakInfo { Id = id, Module = "GPU", Title = id, NeedsReboot = false },
+            j, key, name, RegistryValueKind.DWord, target, null, io);
+
+        // ---- (1) the write lands and the read-back disagrees: the gap this closes ----
+        var clampIo = new FakeRegistryValueIo(new RegValue(true, RegistryValueKind.DWord, 0)) { ClampWrite = true };
+        var failedBack = engine.Apply(new[] { Row("gpu.test.readback", "OverlayTestMode", clampIo, 5) });
+        Check("a registry row whose read-back disagrees reports the error", failedBack.Count == 1 && !failedBack[0].Ok);
+        Check("the write did reach the system", clampIo.Writes.SequenceEqual(new[] { "Write OverlayTestMode=5" }),
+            string.Join(",", clampIo.Writes));
+        var keptBack = j.OriginalsFor("gpu.test.readback");
+        Check("the journal keeps the before-state of the value that DID change",
+            keptBack.Count == 1 && keptBack[0].Target == key + "|OverlayTestMode",
+            string.Join(",", keptBack.Select(o => o.Target)));
+        Check("the kept record still holds the original value", keptBack.Count == 1 && keptBack[0].Data == "0");
+        Check("the kept record is durable, not just in memory",
+            new Journal(Path.Combine(dir, "journal.json")).OriginalsFor("gpu.test.readback").Count == 1);
+        Check("the failed registry row is not marked applied", !j.IsApplied("gpu.test.readback"));
+        string undoBack = File.ReadAllText(Paths.UndoAllScript);
+        Check("undo-all.ps1 can still put the changed value back",
+            undoBack.Contains($"RegSet '{undoKey}' 'OverlayTestMode' 'DWord' 0", StringComparison.Ordinal), undoBack);
+
+        // ---- (2) a remove row whose delete does not take: same hole on the DeleteValue path ----
+        var stuckIo = new FakeRegistryValueIo(new RegValue(true, RegistryValueKind.DWord, 1)) { IgnoreDelete = true };
+        var failedDelete = engine.Apply(new[] { Row("gpu.test.remove", "DisableOverlays", stuckIo, null) });
+        Check("a remove row whose read-back still finds the value reports the error",
+            failedDelete.Count == 1 && !failedDelete[0].Ok);
+        Check("the remove did reach the system", stuckIo.Writes.SequenceEqual(new[] { "Delete DisableOverlays" }),
+            string.Join(",", stuckIo.Writes));
+        var keptDelete = j.OriginalsFor("gpu.test.remove");
+        Check("the journal keeps the before-state of the value the failed remove left live",
+            keptDelete.Count == 1 && keptDelete[0].Target == key + "|DisableOverlays",
+            string.Join(",", keptDelete.Select(o => o.Target)));
+        Check("...and it still holds the original value", keptDelete.Count == 1 && keptDelete[0].Data == "1");
+        Check("the failed remove row is not marked applied", !j.IsApplied("gpu.test.remove"));
+        string undoDelete = File.ReadAllText(Paths.UndoAllScript);
+        Check("undo-all.ps1 can still put the removed value back",
+            undoDelete.Contains($"RegSet '{undoKey}' 'DisableOverlays' 'DWord' 1", StringComparison.Ordinal), undoDelete);
+
+        // ---- (3) the happy path of the same row is unchanged ----
+        var okIo = new FakeRegistryValueIo(new RegValue(true, RegistryValueKind.DWord, 0));
+        var applied = engine.Apply(new[] { Row("gpu.test.ok", "OverlayEnabled", okIo, 3) });
+        Check("the registry row applies", applied.Count == 1 && applied[0].Ok, applied[0].Error ?? "");
+        Check("the value was written", okIo.Writes.SequenceEqual(new[] { "Write OverlayEnabled=3" }),
+            string.Join(",", okIo.Writes));
+        var keptOk = j.OriginalsFor("gpu.test.ok");
+        Check("the before-state is recorded", keptOk.Count == 1 && keptOk[0].Data == "0",
+            string.Join(",", keptOk.Select(o => o.Target + "=" + o.Data)));
+        Check("the applied row is marked applied", j.IsApplied("gpu.test.ok"));
+        Check("the applied row reports its target on the read-back", okIo.Read(key, "OverlayEnabled") is { Exists: true } v &&
+            v.AsDword() == 3u);
+        string undoOk = File.ReadAllText(Paths.UndoAllScript);
+        Check("undo-all.ps1 reverses the applied value",
+            undoOk.Contains($"RegSet '{undoKey}' 'OverlayEnabled' 'DWord' 0", StringComparison.Ordinal), undoOk);
+        Check("the record survives a reload",
+            new Journal(Path.Combine(dir, "journal.json")).OriginalsFor("gpu.test.ok").Count == 1);
+    }
+    finally
+    {
+        Paths.DataDir = savedDir;
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
+
 Console.WriteLine("Wave 1 (F2.5 / F2.6 / F2.7 / F2.8 / F2.9)");
 {
     string dataDir = Path.Combine(Path.GetTempPath(), "dpc-misc-" + Guid.NewGuid().ToString("N"));
@@ -7199,6 +7292,43 @@ internal sealed class FakePowerIo : IPowerSettingIo
         Writes.Add("DC=" + value);
         _dc = value;
     }
+}
+
+/// <summary>
+/// The registry IO of one value row, faked so <see cref="RegistryValueTweak.Apply"/> can be driven
+/// through the real journal and the real undo-all.ps1 without a live key. A write makes the value read
+/// back the way Windows would, unless the fake is told the platform stored something else.
+/// </summary>
+internal sealed class FakeRegistryValueIo : IRegistryValueIo
+{
+    private RegValue _value;
+
+    public FakeRegistryValueIo(RegValue start) => _value = start;
+
+    /// <summary>Windows accepted the write and kept a different value: the read-back disagrees.</summary>
+    public bool ClampWrite { get; init; }
+
+    /// <summary>The delete did not take: the value is still there when it is read back.</summary>
+    public bool IgnoreDelete { get; init; }
+
+    /// <summary>The writes that actually reached the "system", in order.</summary>
+    public List<string> Writes { get; } = new();
+
+    public RegValue Read(string keyPath, string name) => _value;
+
+    public void Write(string keyPath, string name, RegistryValueKind kind, object value)
+    {
+        Writes.Add($"Write {name}={value}");
+        _value = new RegValue(true, kind, ClampWrite ? Bump(value) : value);
+    }
+
+    public void DeleteValue(string keyPath, string name)
+    {
+        Writes.Add("Delete " + name);
+        if (!IgnoreDelete) _value = RegValue.Missing;
+    }
+
+    private static object Bump(object value) => value is int i ? i + 1 : value;
 }
 
 /// <summary>
