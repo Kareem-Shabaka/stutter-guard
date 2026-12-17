@@ -273,18 +273,50 @@ public sealed class PowerPlanTarget
     }
 }
 
+/// <summary>
+/// The power-plan reads and writes one setting row performs. It exists as a seam only so the self-test
+/// can drive <see cref="PowerSettingTweak.Apply"/> - record, write, mark - without a live plan; every
+/// production path gets <see cref="PowerSettingIo"/>, which is <see cref="PowerApi"/> unchanged.
+/// </summary>
+internal interface IPowerSettingIo
+{
+    uint? ReadAc(Guid plan, Guid sub, Guid setting);
+    uint? ReadDc(Guid plan, Guid sub, Guid setting);
+    void WriteAc(Guid plan, Guid sub, Guid setting, uint value);
+    void WriteDc(Guid plan, Guid sub, Guid setting, uint value);
+}
+
+/// <summary>The real one: the live plan store, through <see cref="PowerApi"/>.</summary>
+internal sealed class PowerSettingIo : IPowerSettingIo
+{
+    public static readonly PowerSettingIo Instance = new();
+
+    public uint? ReadAc(Guid plan, Guid sub, Guid setting) => PowerApi.ReadAc(plan, sub, setting);
+    public uint? ReadDc(Guid plan, Guid sub, Guid setting) => PowerApi.ReadDc(plan, sub, setting);
+    public void WriteAc(Guid plan, Guid sub, Guid setting, uint value) => PowerApi.WriteAc(plan, sub, setting, value);
+    public void WriteDc(Guid plan, Guid sub, Guid setting, uint value) => PowerApi.WriteDc(plan, sub, setting, value);
+}
+
 public sealed class PowerSettingTweak : TweakBase
 {
     private readonly PowerSettingDef _def;
     private readonly PowerPlanTarget _target;
     private readonly Func<AppOptions> _options;
+    private readonly IPowerSettingIo _io;
 
     public PowerSettingTweak(TweakInfo info, Journal journal, PowerSettingDef def, PowerPlanTarget target, Func<AppOptions> options)
+        : this(info, journal, def, target, options, null)
+    {
+    }
+
+    internal PowerSettingTweak(TweakInfo info, Journal journal, PowerSettingDef def, PowerPlanTarget target, Func<AppOptions> options,
+        IPowerSettingIo? io)
         : base(info, journal)
     {
         _def = def;
         _target = target;
         _options = options;
+        _io = io ?? PowerSettingIo.Instance;
     }
 
     protected override Probe Read()
@@ -295,11 +327,11 @@ public sealed class PowerSettingTweak : TweakBase
         var plan = _target.Resolve();
         if (plan is null) return new Probe(false, "(plan not created yet)", planned);
 
-        uint? ac = PowerApi.ReadAc(plan.Value, _def.Sub, _def.Setting);
+        uint? ac = _io.ReadAc(plan.Value, _def.Sub, _def.Setting);
         if (ac is null) return new Probe(false, "(not on this PC)", planned, "This power setting doesn't exist on this PC.");
         if (!o.ApplyOnBattery) return new Probe(ac == want, _def.Format(ac.Value), planned);
 
-        uint? dc = PowerApi.ReadDc(plan.Value, _def.Sub, _def.Setting);
+        uint? dc = _io.ReadDc(plan.Value, _def.Sub, _def.Setting);
         return new Probe(ac == want && dc == want,
             $"{_def.Format(ac.Value)} plugged in, {(dc is null ? "?" : _def.Format(dc.Value))} on battery", planned);
     }
@@ -311,17 +343,25 @@ public sealed class PowerSettingTweak : TweakBase
         Guid plan = _target.Ensure(ctx, PowerModule.PlanActiveId);
         ctx.Backup.ExportPlanOnce(plan);
 
-        uint? ac = PowerApi.ReadAc(plan, _def.Sub, _def.Setting);
+        // Two values (AC, then DC on battery), so the journal has to know which of them reached the
+        // system: a throw from the DC write or from either read-back below leaves the AC value live,
+        // and that record must outlive the rollback or undo-all.ps1 could never put it back. Same rule
+        // AffinityTweak and RssTweak follow through RegWrite.Set.
+        string acTarget = JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, false);
+        uint? ac = _io.ReadAc(plan, _def.Sub, _def.Setting);
         if (ac is not null)
-            ctx.Journal.RecordOriginal(Info.Id, "power", JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, false), true, null, ac.Value.ToString(CultureInfo.InvariantCulture));
-        PowerApi.WriteAc(plan, _def.Sub, _def.Setting, want);
+            ctx.Journal.RecordOriginal(Info.Id, "power", acTarget, true, null, ac.Value.ToString(CultureInfo.InvariantCulture));
+        _io.WriteAc(plan, _def.Sub, _def.Setting, want);
+        ctx.Journal.MarkWritten(Info.Id, "power", acTarget);
 
         if (o.ApplyOnBattery)
         {
-            uint? dc = PowerApi.ReadDc(plan, _def.Sub, _def.Setting);
+            string dcTarget = JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, true);
+            uint? dc = _io.ReadDc(plan, _def.Sub, _def.Setting);
             if (dc is not null)
-                ctx.Journal.RecordOriginal(Info.Id, "power", JournalRestorer.PowerTarget(plan, _def.Sub, _def.Setting, true), true, null, dc.Value.ToString(CultureInfo.InvariantCulture));
-            PowerApi.WriteDc(plan, _def.Sub, _def.Setting, want);
+                ctx.Journal.RecordOriginal(Info.Id, "power", dcTarget, true, null, dc.Value.ToString(CultureInfo.InvariantCulture));
+            _io.WriteDc(plan, _def.Sub, _def.Setting, want);
+            ctx.Journal.MarkWritten(Info.Id, "power", dcTarget);
         }
 
         if (PowerApi.GetActive() == plan) PowerApi.SetActive(plan);
@@ -330,7 +370,7 @@ public sealed class PowerSettingTweak : TweakBase
         // write can succeed and still not be the value that took effect. Saying so is the honest report,
         // and it is the same rule RegistryValueTweak and AffinityTweak already follow - throwing here lets
         // Engine.Apply roll the journal transaction back and show the reason on the row.
-        uint? backAc = PowerApi.ReadAc(plan, _def.Sub, _def.Setting);
+        uint? backAc = _io.ReadAc(plan, _def.Sub, _def.Setting);
         if (backAc is null)
             throw new InvalidOperationException($"Wrote {_def.Title}, but it can no longer be read back on the target plan.");
         if (backAc.Value != want)
@@ -340,7 +380,7 @@ public sealed class PowerSettingTweak : TweakBase
 
         if (o.ApplyOnBattery)
         {
-            uint? backDc = PowerApi.ReadDc(plan, _def.Sub, _def.Setting);
+            uint? backDc = _io.ReadDc(plan, _def.Sub, _def.Setting);
             if (backDc is null)
                 throw new InvalidOperationException($"Wrote {_def.Title} on battery, but it can no longer be read back.");
             if (backDc.Value != want)
