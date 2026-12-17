@@ -358,7 +358,18 @@ public static class JournalRestorer
         _ => PowerShellBridge.Quote(data),
     };
 
-    private static string BinaryLiteral(string data) => data.Length == 0
-        ? "([byte[]]@())"
-        : "([byte[]](" + string.Join(",", Convert.FromHexString(data).Select(b => "0x" + b.ToString("X2"))) + "))";
+    private static string BinaryLiteral(string data)
+    {
+        if (data.Length == 0) return "([byte[]]@())";
+        try
+        {
+            return "([byte[]](" + string.Join(",", Convert.FromHexString(data).Select(b => "0x" + b.ToString("X2"))) + "))";
+        }
+        catch (FormatException)
+        {
+            // JournalTargetValidator refuses malformed Binary/REG_NONE data before this, but keep a
+            // direct call from throwing: quote the raw text safely rather than crash script generation.
+            return PowerShellBridge.Quote(data);
+        }
+    }
 }
