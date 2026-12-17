@@ -188,6 +188,10 @@ Stutter Guard separates the two placements that decide your frame time:
    path, then the network adapter, then remaining USB controllers. One core per device, first thread
    only, so an SMT sibling never halves a device's core.
 
+### Game Cores
+
+Game Cores are the cores Stutter Guard reserves for the game: device interrupts are kept off them, and their DPC load is watched. CPU topology and the core benchmark feed the reservation, and Windows' preferred-core ranking is one input into that choice, not the definition of a Game Core.
+
 ### Why not just move the processes?
 
 Because the scheduler has no interrupt-load heuristic. A process's affinity is a request, and a full
