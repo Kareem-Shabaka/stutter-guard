@@ -584,6 +584,37 @@ Console.WriteLine("Interrupt plan: 4 cores, no SMT (falls back to CPU 0 only)");
     Check("devices on CPUs 1-3", plan.Assignments.All(a => a.Cpus.All(c => c is >= 1 and <= 3)));
 }
 
+Console.WriteLine("Interrupt plan: a hybrid with one P-core and only L3-less E-cores (no core to offer)");
+{
+    // One P-core on the ring bus, then three LP-E cores with no L3 of their own: CPU 0 stays reserved and
+    // the L3 rule empties the pool, so there is no candidate core to place a device on.
+    var t = Topo(new[] { (new[] { 0, 1 }, (byte)1), (new[] { 2 }, (byte)0), (new[] { 3 }, (byte)0), (new[] { 4 }, (byte)0) },
+        new[] { (0x3UL, 16u << 20) });
+    Check("fixture: hybrid, one P-core, L3-less E-cores",
+        t.IsHybrid && t.CoreCount == 4 && t.HasL3LessCores, $"{t.IsHybrid} {t.CoreCount} {t.HasL3LessCores}");
+
+    var devs = DesktopDevices().Where(d => d.DeviceId is "7550" or "43FC" or "8126").ToList();
+    Exception? crash = null;
+    AffinityPlan? empty = null;
+    try { empty = AffinityPlanner.Plan(t, Sets(t, _ => 0), null, devs); }
+    catch (Exception ex) { crash = ex; }
+    Check("an empty candidate pool does not crash the planner", crash is null, crash?.GetType().Name + ": " + crash?.Message);
+    Check("it takes the not-applicable path instead, with a reason",
+        empty is { Applicable: false } && !string.IsNullOrWhiteSpace(empty.NotApplicableReason), empty?.NotApplicableReason ?? "null");
+    Check("nothing is placed, so no mask can cover the reserved CPU 0/1",
+        empty is { } e0 && e0.Candidates.Count == 0 && e0.Assignments.Count == 0 && e0.DeviceCpus.Count == 0);
+
+    // The same shape with existing pins and the keep-pins option: still no crash, still nothing placed.
+    foreach (var d in devs) d.ExistingMask = 1UL << 2;
+    Exception? crash2 = null;
+    AffinityPlan? kept = null;
+    try { kept = AffinityPlanner.Plan(t, Sets(t, _ => 0), null, devs, keepValidPins: true); }
+    catch (Exception ex) { crash2 = ex; }
+    Check("keep-pins cannot resurrect a plan with no candidate core",
+        crash2 is null && kept is { Applicable: false } && kept.Assignments.Count == 0,
+        crash2?.GetType().Name ?? "applicable=" + kept?.Applicable);
+}
+
 Console.WriteLine("Class code from PnP ids (26H2 returned no PCI class properties)");
 {
     Check("6-digit class code", PciScanner.ParseClassCode(new[] { @"PCI\VEN_1022&DEV_43FC&SUBSYS_11421B21&REV_01", @"PCI\VEN_1022&DEV_43FC&CC_0C0330", @"PCI\CC_0C0330", @"PCI\CC_0C03" }) == ((byte)0x0C, (byte)0x03, (byte)0x30));
