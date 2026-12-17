@@ -80,7 +80,7 @@ public sealed class SystemProfile
 
     /// <summary>
     /// Every present device node with hardware ids, whichever bus enumerated it. The bad-driver
-    /// catalogue is graded against these, because 22 of its 77 rules target USB / HDAUDIO / ACPI /
+    /// catalogue is graded against these, because 22 of its 75 rules target USB / HDAUDIO / ACPI /
     /// ROOT / Software Component devices rather than PCI. Empty when the device tree could not be read.
     /// </summary>
     public IReadOnlyList<PnpNode> PnpNodes { get; init; } = Array.Empty<PnpNode>();
