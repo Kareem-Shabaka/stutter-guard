@@ -160,7 +160,7 @@ public sealed class PciDevice
 /// compares when it chooses a driver.
 /// <para>
 /// <see cref="PciDevice"/> is the subset the interrupt engine pins; this is the whole tree, because
-/// 22 of the 77 bad-driver rules target USB, HDAUDIO, ACPI, ROOT and Software Component nodes. Note
+/// 22 of the 75 bad-driver rules target USB, HDAUDIO, ACPI, ROOT and Software Component nodes. Note
 /// that the enumerator in the instance id is not the prefix of the hardware id: a Software Component
 /// node is reported as SWD\DRIVERENUM\... and carries the hardware id SWC\VEN_10EC&amp;SID_0001.
 /// </para>
