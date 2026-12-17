@@ -2188,6 +2188,144 @@ Console.WriteLine("SG-E-05: REG_NONE hostile journal data is refused without thr
     }
 }
 
+Console.WriteLine("SG-Q6: DWORD/QWORD hostile journal data is refused without throwing");
+{
+    string dir = Path.Combine(Path.GetTempPath(), "sg-dword-qword-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string savedDir = Paths.DataDir;
+    Paths.DataDir = dir;
+    try
+    {
+        const string regKey = @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
+        string dwNonHexTarget = regKey + "|RegDwordNonHex";
+        string dwOddTarget = regKey + "|RegDwordOdd";
+        string dwNullTarget = regKey + "|RegDwordNull";
+        string dwRangeTarget = regKey + "|RegDwordRange";
+        string qwNonHexTarget = regKey + "|RegQwordNonHex";
+        string qwOddTarget = regKey + "|RegQwordOdd";
+        string qwNullTarget = regKey + "|RegQwordNull";
+        string qwRangeTarget = regKey + "|RegQwordRange";
+        string dwOkTarget = regKey + "|RegDwordMax";
+        string qwOkTarget = regKey + "|RegQwordMax";
+
+        Check("DWORD non-hex data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "DWord", "nothex"));
+        Check("DWORD odd-length hex data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "DWord", "ABC"));
+        Check("DWORD null data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "DWord", null));
+        Check("DWORD out-of-range data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "DWord", "4294967296"));
+        Check("DWORD well-formed data is accepted",
+            JournalTargetValidator.IsAllowedData("reg", "DWord", "4294967295"));
+        Check("QWORD non-hex data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "QWord", "nothex"));
+        Check("QWORD odd-length hex data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "QWord", "ABC"));
+        Check("QWORD null data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "QWord", null));
+        Check("QWORD out-of-range data is refused by the validator",
+            !JournalTargetValidator.IsAllowedData("reg", "QWord", "18446744073709551616"));
+        Check("QWORD well-formed data is accepted",
+            JournalTargetValidator.IsAllowedData("reg", "QWord", "18446744073709551615"));
+
+        bool DeserializeDoesNotThrow(RegistryValueKind kind, string? data)
+        {
+            try { _ = RegValue.Deserialize(kind, data!); return true; }
+            catch { return false; }
+        }
+        Check("malformed DWORD records do not throw in RegValue.Deserialize",
+            DeserializeDoesNotThrow(RegistryValueKind.DWord, "nothex") &&
+            DeserializeDoesNotThrow(RegistryValueKind.DWord, "ABC") &&
+            DeserializeDoesNotThrow(RegistryValueKind.DWord, null) &&
+            DeserializeDoesNotThrow(RegistryValueKind.DWord, "4294967296"));
+        Check("malformed QWORD records do not throw in RegValue.Deserialize",
+            DeserializeDoesNotThrow(RegistryValueKind.QWord, "nothex") &&
+            DeserializeDoesNotThrow(RegistryValueKind.QWord, "ABC") &&
+            DeserializeDoesNotThrow(RegistryValueKind.QWord, null) &&
+            DeserializeDoesNotThrow(RegistryValueKind.QWord, "18446744073709551616"));
+        Check("malformed DWORD/QWORD records are tolerated as raw text, not parsed",
+            (string)RegValue.Deserialize(RegistryValueKind.DWord, "nothex") == "nothex" &&
+            (string)RegValue.Deserialize(RegistryValueKind.QWord, "ABC") == "ABC");
+        string[] dwordCases = { "0", "1", "2147483648", "4294967295" };
+        string[] qwordCases = { "0", "1", "9223372036854775808", "18446744073709551615" };
+        Check("well-formed DWORD records round-trip unchanged",
+            dwordCases.All(s => new RegValue(true, RegistryValueKind.DWord, RegValue.Deserialize(RegistryValueKind.DWord, s)).Serialize() == s));
+        Check("well-formed QWORD records round-trip unchanged",
+            qwordCases.All(s => new RegValue(true, RegistryValueKind.QWord, RegValue.Deserialize(RegistryValueKind.QWord, s)).Serialize() == s));
+
+        foreach (var (target, data) in new (string, string?)[]
+        {
+            (dwNonHexTarget, "nothex"), (dwOddTarget, "ABC"), (dwNullTarget, null), (dwRangeTarget, "4294967296"),
+        })
+        {
+            Check($"restore refuses malformed DWORD data ({data ?? "null"}) with a validator refusal, not a crash",
+                Throws<InvalidOperationException>(() => JournalRestorer.Restore(new JournalEntry
+                {
+                    Kind = "reg", Target = target, Existed = true, ValueKind = "DWord", Data = data,
+                }, dir)));
+        }
+        foreach (var (target, data) in new (string, string?)[]
+        {
+            (qwNonHexTarget, "nothex"), (qwOddTarget, "ABC"), (qwNullTarget, null), (qwRangeTarget, "18446744073709551616"),
+        })
+        {
+            Check($"restore refuses malformed QWORD data ({data ?? "null"}) with a validator refusal, not a crash",
+                Throws<InvalidOperationException>(() => JournalRestorer.Restore(new JournalEntry
+                {
+                    Kind = "reg", Target = target, Existed = true, ValueKind = "QWord", Data = data,
+                }, dir)));
+        }
+
+        var journal = new Journal(Path.Combine(dir, "journal.json"));
+        journal.RecordOriginal("dword.nonhex", "reg", dwNonHexTarget, true, "DWord", "nothex");
+        journal.RecordOriginal("dword.odd", "reg", dwOddTarget, true, "DWord", "ABC");
+        journal.RecordOriginal("dword.null", "reg", dwNullTarget, true, "DWord", null);
+        journal.RecordOriginal("dword.range", "reg", dwRangeTarget, true, "DWord", "4294967296");
+        journal.RecordOriginal("qword.nonhex", "reg", qwNonHexTarget, true, "QWord", "nothex");
+        journal.RecordOriginal("qword.odd", "reg", qwOddTarget, true, "QWord", "ABC");
+        journal.RecordOriginal("qword.null", "reg", qwNullTarget, true, "QWord", null);
+        journal.RecordOriginal("qword.range", "reg", qwRangeTarget, true, "QWord", "18446744073709551616");
+        journal.RecordOriginal("dword.ok", "reg", dwOkTarget, true, "DWord", "4294967295");
+        journal.RecordOriginal("qword.ok", "reg", qwOkTarget, true, "QWord", "18446744073709551615");
+
+        string undo = "";
+        bool built = true;
+        try { undo = JournalRestorer.BuildUndoScript(journal); }
+        catch { built = false; }
+        Check("undo script builds from mixed DWORD/QWORD entries without throwing", built);
+        Check("malformed DWORD/QWORD entries are flagged REFUSED in the script",
+            undo.Split('\n').Count(l => l.StartsWith("# REFUSED (disallowed target):", StringComparison.Ordinal)) == 8,
+            undo);
+        Check("no hostile DWORD/QWORD text reaches an unguarded script line",
+            !UnguardedLine(undo, "nothex") && !UnguardedLine(undo, "ABC") && !UnguardedLine(undo, "4294967296"));
+        string keyLiteral = "'Registry::HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel'";
+        Check("well-formed DWORD round-trips identically in the script",
+            undo.Contains($"RegSet {keyLiteral} 'RegDwordMax' 'DWord' -1"), undo);
+        Check("well-formed QWORD round-trips identically in the script",
+            undo.Contains($"RegSet {keyLiteral} 'RegQwordMax' 'QWord' -1"), undo);
+
+        journal.Save();
+        var reloaded = new Journal(Path.Combine(dir, "journal.json"));
+        string reloadedUndo = "";
+        bool reloadedBuilt = true;
+        try { reloadedUndo = JournalRestorer.BuildUndoScript(reloaded); }
+        catch { reloadedBuilt = false; }
+        Check("persisted hostile DWORD/QWORD entries reload and still build a script safely",
+            reloadedBuilt &&
+            reloaded.OriginalsFor("dword.ok").Single().Data == "4294967295" &&
+            reloaded.OriginalsFor("qword.ok").Single().Data == "18446744073709551615");
+        Check("well-formed DWORD/QWORD script lines survive the journal file round-trip",
+            reloadedUndo.Contains($"RegSet {keyLiteral} 'RegDwordMax' 'DWord' -1") &&
+            reloadedUndo.Contains($"RegSet {keyLiteral} 'RegQwordMax' 'QWord' -1"), reloadedUndo);
+    }
+    finally
+    {
+        Paths.DataDir = savedDir;
+        try { Directory.Delete(dir, true); } catch { }
+    }
+}
+
 Console.WriteLine("Wave 4 (#10): native tools are decoded with the OEM codepage");
 {
     var enc = ProcessRunner.ConsoleEncoding;
