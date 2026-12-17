@@ -5473,6 +5473,10 @@ Console.WriteLine("PowerShell bridge: a script on disk, not base64 on a command 
         !File.ReadAllText(typeof(PowerShellBridge).Assembly.Location).Contains("-EncodedCommand", StringComparison.Ordinal) ||
         !Encoding.ASCII.GetString(File.ReadAllBytes(typeof(PowerShellBridge).Assembly.Location)).Contains("-EncodedCommand", StringComparison.Ordinal));
 
+    // The temp folder is shared, so another self-test instance may own stutterguard-*.ps1 files here.
+    // Each check compares before and after and flags only a new file created during its own call.
+    var beforeRun = Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1");
+
     // Round trip a real call through the new path: the JSON contract has to survive it unchanged.
     bool okJson = false; string detail = "";
     try
@@ -5496,12 +5500,15 @@ Console.WriteLine("PowerShell bridge: a script on disk, not base64 on a command 
     Check("a non-ASCII value round-trips (the .ps1 is written with a BOM)", okUnicode, uniDetail);
 
     // No temp scripts may be left behind, on success or on failure.
-    var leftover = Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1");
+    var leftover = Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1")
+        .Where(p => !beforeRun.Contains(p, StringComparer.OrdinalIgnoreCase)).ToArray();
     Check("no temporary script is left in the temp folder", leftover.Length == 0, string.Join(", ", leftover));
 
+    var beforeFailure = Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1");
     try { PowerShellBridge.RunJson("throw 'deliberate'"); } catch { }
-    Check("a failing script leaves no temporary file either",
-        Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1").Length == 0);
+    var leaked = Directory.GetFiles(Path.GetTempPath(), "stutterguard-*.ps1")
+        .Where(p => !beforeFailure.Contains(p, StringComparer.OrdinalIgnoreCase)).ToArray();
+    Check("a failing script leaves no temporary file either", leaked.Length == 0, string.Join(", ", leaked));
 }
 Console.WriteLine("Row density: the needs-attention filter hides work already done, and nothing else");
 {
