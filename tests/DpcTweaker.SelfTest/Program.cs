@@ -1513,7 +1513,7 @@ Console.WriteLine("ConsecutiveRssPair guard: RSS never spans across a reserved c
 Console.WriteLine("Bad Driver Catalog & DriverAuditor");
 {
     var badDrivers = Catalogs.BadDrivers;
-    Check("Bad drivers catalog loaded", badDrivers.Count >= 77, $"count={badDrivers.Count}");
+    Check("Bad drivers catalog loaded", badDrivers.Count >= 75, $"count={badDrivers.Count}");
     Check("Every catalog entry has bugged versions", badDrivers.All(b => b.BuggedVersions.Count > 0));
     Check("Every catalog entry has recommended version", badDrivers.All(b => !string.IsNullOrWhiteSpace(b.RecommendedVersion)));
     Check("Every catalog entry has valid severity", badDrivers.All(b => b.Severity is "Critical" or "High" or "Medium"));
@@ -2430,7 +2430,7 @@ Console.WriteLine("Wave 5: catalog integrity (schema, duplicates, anti-cheat, co
 
     Check("services.json has 475 entries", svcAll.Count == 475, svcAll.Count.ToString());
     Check("tasks.json has 271 entries", taskAll.Count == 271, taskAll.Count.ToString());
-    Check("bad_drivers.json has 77 entries", drvAll.Count == 77, drvAll.Count.ToString());
+    Check("bad_drivers.json has 75 entries", drvAll.Count == 75, drvAll.Count.ToString());
 
     Check("no duplicate service names (case-insensitive)",
         svcAll.Select(e => e.Name.ToLowerInvariant()).Distinct().Count() == svcAll.Count);
@@ -3044,7 +3044,7 @@ Console.WriteLine("Wave 8 P1: hostile and malformed input");
 Console.WriteLine("Wave 13: the driver catalogue matches what Windows actually reports");
 {
     var all = Catalogs.BadDrivers;
-    Check("catalog holds 77 entries", all.Count == 77, all.Count.ToString());
+    Check("catalog holds 75 entries", all.Count == 75, all.Count.ToString());
 
     // Builds the identifier lists a bus enumerator would report for one catalogue pattern, so a rule
     // is compared with something shaped the way Windows shapes it rather than with its own text.
@@ -3172,8 +3172,8 @@ Console.WriteLine("Wave 13: the driver catalogue matches what Windows actually r
         !DriverAuditor.IsHardwareMatch(devRule, boardIdClash));
 
     // ---- 4. the scan supplies the whole tree, or the non-PCI rules stay unreachable ----
-    Check("exactly 55 rules target PCI devices",
-        all.Count(e => e.HardwareIdPattern.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase)) == 55);
+    Check("exactly 53 rules target PCI devices",
+        all.Count(e => e.HardwareIdPattern.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase)) == 53);
     Check("exactly 22 rules target non-PCI devices",
         all.Count(e => !e.HardwareIdPattern.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase)) == 22);
 
@@ -3197,10 +3197,38 @@ Console.WriteLine("Wave 13: the driver catalogue matches what Windows actually r
         $"non-PCI nodes: {nonPciNodes}");
     Check("every scanned node carries hardware ids", !scanned || scannedNodes.All(n => n.HardwareIds.Count > 0));
 
-    // ---- 5. the most-severe-wins rule still holds ----
-    var overlapping = all.Where(e => e.DriverFile == "nvlddmkm.sys" && e.HardwareIdPattern.Contains("DEV_1B80")).ToList();
-    Check("the overlapping Pascal entries share a bugged version", overlapping.Count >= 2 &&
-        overlapping.All(e => e.BuggedVersions.Contains("368.39")), overlapping.Count.ToString());
+    // ---- 5. one defect, one row ----
+    // Two rows repeating a driver, a pattern and a bugged version made the reported advisory depend on
+    // file order and forced every count above to be read with an asterisk: the Pascal and Ampere device
+    // ids were each catalogued twice (AUDIT_CHANGELOG, "One catalogue row per device"). Rows that share
+    // a pattern but carry disjoint versions describe separate defect eras and are not duplicates.
+    var repeated = all
+        .SelectMany(a => all
+            .Where(b => !ReferenceEquals(a, b) &&
+                        string.Equals(a.DriverFile, b.DriverFile, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(a.HardwareIdPattern, b.HardwareIdPattern, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(b => a.BuggedVersions
+                .Where(v => b.BuggedVersions.Contains(v, StringComparer.OrdinalIgnoreCase))
+                .Select(v => $"{a.HardwareIdPattern} {v}")))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToList();
+    Check("no two catalogue rows repeat a driver, a pattern and a bugged version",
+        repeated.Count == 0, $"{repeated.Count} :: {string.Join(" | ", repeated.Take(4))}");
+
+    // The merge kept what each half knew: 368.81 was listed by one Pascal row only, and the later
+    // recommendation covers both Ampere defect paths.
+    foreach (var (pattern, versions, fix) in new[]
+    {
+        ("DEV_1B80", new[] { "368.39", "368.69", "368.81" }, "368.95"),
+        ("DEV_2204", new[] { "466.11", "466.27", "466.47", "466.77" }, "471.11"),
+    })
+    {
+        var rows = all.Where(e => e.HardwareIdPattern.Contains(pattern, StringComparison.OrdinalIgnoreCase)).ToList();
+        Check($"{pattern} is catalogued once, with the union of both rows' bugged versions",
+            rows.Count == 1 && rows[0].BuggedVersions.SequenceEqual(versions) && rows[0].RecommendedVersion == fix,
+            $"{rows.Count} rows :: {string.Join(",", rows.SelectMany(r => r.BuggedVersions))} -> " +
+            (rows.Count == 1 ? rows[0].RecommendedVersion : "n/a"));
+    }
 }
 Console.WriteLine("Wave 15: a process restricted onto an interrupt core is named, a full mask never is");
 {

@@ -1,7 +1,7 @@
 [
   {
     "deviceClass": "GPU",
-    "deviceName": "NVIDIA GeForce GTX 1080 / 1070 (Pascal Family)",
+    "deviceName": "NVIDIA GeForce GTX 1080 / 1070 / 1060 (Pascal Family)",
     "hardwareIdPattern": "PCI\\VEN_10DE&DEV_1B80*",
     "driverFile": "nvlddmkm.sys",
     "buggedVersions": [
@@ -11,9 +11,9 @@
     ],
     "recommendedVersion": "368.95",
     "typicalLatencyUs": 4200,
-    "failureMechanism": "Kernel-mode DPC watchdog timeout violations caused by excessive serialization in nvlddmkm.sys during micro-architectural power state (P-State) transitions between P0 and P2/P8. The driver executes prolonged spinloop routines while waiting for hardware frequency/voltage PLL lock confirmation across the newly introduced Pascal GP104 dynamic power gating controller.",
-    "symptom": "Catastrophic DPC latency spikes ranging from 2000µs to over 5000µs in LatencyMon, severe audio dropouts via ASIO/WASAPI, and intermittent desktop frame stuttering when switching between 2D and 3D workloads.",
-    "fix": "Upgrade to hotfix 368.95 or 372.54 where PLL synchronization routines were converted from continuous spinlocks to asynchronous interrupt-driven notifications.",
+    "failureMechanism": "Kernel-mode DPC watchdog timeout violations caused by excessive serialization in nvlddmkm.sys during micro-architectural power state (P-State) transitions between P0 and P2/P8. The driver executes prolonged spinloop routines while waiting for hardware frequency/voltage PLL lock confirmation across the newly introduced Pascal GP104 dynamic power gating controller, and stalls again during dynamic clock gating via DxgkCbSynchronizeExecution, where memory controller frequency downclocking adds MMIO register polling delays while a kernel spinlock is held at IRQL DISPATCH_LEVEL.",
+    "symptom": "Catastrophic DPC latency spikes ranging from 2000µs to over 5000µs in LatencyMon, severe audio dropouts via ASIO/WASAPI, buffer underruns in DAWs, and micro-stuttering in high-refresh-rate 3D workloads when switching between 2D and 3D workloads.",
+    "fix": "Upgrade to hotfix 368.95 or 372.54 where PLL synchronization routines were converted from continuous spinlocks to asynchronous interrupt-driven notifications. Also set Power Management Mode in NVIDIA Control Panel to 'Prefer maximum performance' to inhibit MCLK dynamic frequency scaling.",
     "severity": "Critical"
   },
   {
@@ -69,7 +69,7 @@
   },
   {
     "deviceClass": "GPU",
-    "deviceName": "NVIDIA GeForce RTX 3080 / 3090 (Ampere Launch Regression)",
+    "deviceName": "NVIDIA GeForce RTX 3080 / 3090 / 3070 (Ampere)",
     "hardwareIdPattern": "PCI\\VEN_10DE&DEV_2204*",
     "driverFile": "nvlddmkm.sys",
     "buggedVersions": [
@@ -78,11 +78,11 @@
       "466.47",
       "466.77"
     ],
-    "recommendedVersion": "466.79",
+    "recommendedVersion": "471.11",
     "typicalLatencyUs": 3100,
-    "failureMechanism": "Spinlock contention within the G-Sync presentation synchronization thread in nvlddmkm.sys. When variable refresh rate (VRR) is engaged alongside GPU hardware-accelerated scheduling (HAGS), the driver's display synchronization barrier fails to relinquish control promptly within its allocated interrupt service routine window, stalling kernel worker threads on the primary CPU core.",
-    "symptom": "Severe frame time variance, hitching during 3D scene transitions, visual tearing despite G-Sync active, and DPC latency spikes in LatencyMon above 3000µs.",
-    "fix": "Update to driver 466.79 Hotfix or 471.11+. Alternative workaround: Disable 'Hardware-accelerated GPU scheduling' (HAGS) in Windows Graphics Settings and disable G-Sync for windowed mode.",
+    "failureMechanism": "Two paths in nvlddmkm.sys. Spinlock contention within the G-Sync presentation synchronization thread: when variable refresh rate (VRR) is engaged alongside GPU hardware-accelerated scheduling (HAGS), the display synchronization barrier fails to relinquish control promptly within its allocated interrupt service routine window. Interrupt service routine dispatch loops also collide with PCIe Resizable BAR (ReBAR) transactions and ASPM L1 substate exit latency, where high-frequency unaligned BAR1 aperture writes force the driver into synchronous wait-states at elevated IRQL.",
+    "symptom": "Severe frame time variance, hitching during 3D scene transitions, visual tearing despite G-Sync active, sporadic 1% low frametime hitching in DirectX 12 games under mixed I/O loads, and DPC latency spikes in LatencyMon above 3000µs.",
+    "fix": "Update to 471.11 or later; the 466.79 Hotfix corrected the G-Sync synchronization path. Alternative workarounds: disable 'Hardware-accelerated GPU scheduling' (HAGS) in Windows Graphics Settings, disable G-Sync for windowed mode, flash a vBIOS with validated ReBAR timings, or set PCIe ASPM to 'Disabled' in motherboard UEFI.",
     "severity": "High"
   },
   {
@@ -462,40 +462,6 @@
     "symptom": "Periodic DPC latency spikes between 1500 us and 2500 us, audio pops during concurrent Discord voice streaming and high-tickrate game sessions.",
     "fix": "Update to Intel PROSet driver >=12.18.9.10; explicitly set Interrupt Moderation to 'Adaptive' or override the registry parameter ITR to a fixed value of 2000 or 4000; disable 'Energy Efficient Ethernet' and PCIe ASPM L1/L1.2.",
     "severity": "Medium"
-  },
-  {
-    "deviceClass": "GPU",
-    "deviceName": "NVIDIA GeForce GTX 1080 / 1070 / 1060 (Pascal)",
-    "hardwareIdPattern": "PCI\\VEN_10DE&DEV_1B80*",
-    "driverFile": "nvlddmkm.sys",
-    "buggedVersions": [
-      "368.39",
-      "368.69"
-    ],
-    "recommendedVersion": "368.95",
-    "typicalLatencyUs": 3800,
-    "failureMechanism": "Driver routine stalls during dynamic GPU clock gating and P-state switching via DxgkCbSynchronizeExecution. Memory controller frequency downclocking introduces severe MMIO register polling delays while holding a kernel spinlock at IRQL DISPATCH_LEVEL.",
-    "symptom": "Real-time audio stutter, buffer underruns in DAWs, and micro-stuttering in high-refresh-rate 3D workloads immediately upon Pascal GPU release.",
-    "fix": "Upgrade to hotfix driver 368.95 or newer; set Power Management Mode in NVIDIA Control Panel to 'Prefer maximum performance' to inhibit MCLK dynamic frequency scaling.",
-    "severity": "Critical"
-  },
-  {
-    "deviceClass": "GPU",
-    "deviceName": "NVIDIA GeForce RTX 3080 / 3090 / 3070 (Ampere)",
-    "hardwareIdPattern": "PCI\\VEN_10DE&DEV_2204*",
-    "driverFile": "nvlddmkm.sys",
-    "buggedVersions": [
-      "466.11",
-      "466.27",
-      "466.47",
-      "466.77"
-    ],
-    "recommendedVersion": "471.11",
-    "typicalLatencyUs": 1850,
-    "failureMechanism": "Contention in nvlddmkm.sys interrupt service routine dispatch loops interacting with PCIe Resizable BAR (ReBAR) transactions and ASPM L1 substate exit latency. High-frequency unaligned BAR1 aperture writes force the driver into synchronous wait-states at elevated IRQL.",
-    "symptom": "Sporadic 1% low frametime hitching in DirectX 12 games and DPC execution times exceeding 1500 us reported by LatencyMon under mixed I/O loads.",
-    "fix": "Flash updated vBIOS with validated ReBAR timings, update driver to 471.11 or later, or set PCIe ASPM to 'Disabled' in motherboard UEFI.",
-    "severity": "High"
   },
   {
     "deviceClass": "System",
