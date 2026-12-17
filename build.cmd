@@ -21,7 +21,13 @@ dotnet --list-sdks >> "%LOG%" 2>&1
 echo. >> "%LOG%"
 echo === self tests === >> "%LOG%"
 dotnet run --project tests\DpcTweaker.SelfTest -c Release >> "%LOG%" 2>&1
-if errorlevel 1 echo SELF TESTS FAILED >> "%LOG%"
+if errorlevel 1 (
+  echo SELF TESTS FAILED >> "%LOG%"
+  type "%LOG%"
+  echo.
+  echo *** BUILD FAILED: self tests failed. ***
+  exit /b 1
+)
 
 echo. >> "%LOG%"
 echo === publish === >> "%LOG%"
