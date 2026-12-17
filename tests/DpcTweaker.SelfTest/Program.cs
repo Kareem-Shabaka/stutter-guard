@@ -755,6 +755,71 @@ Console.WriteLine("M3: services and tasks catalogs");
     Check("task XML: idle + maintenance", td.IdleTriggered && td.Triggers.Contains("Idle") && td.Triggers.Contains("Automatic maintenance"), td.TriggersText);
     Check("task name/folder", td.Name == "Office Automatic Updates 2.0" && td.Folder == @"\Microsoft\Office");
 
+    // SG-Q1: a malformed, empty or null task XML comes back flagged "unreadable" with nothing
+    // invented, instead of throwing out of XDocument.Parse; a scan drops those rows and keeps the
+    // readable ones. Name and Folder slice a path the COM API can hand back as null, so both are
+    // pinned at their edges. Paths.DataDir is redirected because the scan writes its warning to the log.
+    string savedTaskDir = Paths.DataDir;
+    string taskTmp = Path.Combine(Path.GetTempPath(), "sg-task-xml-" + Guid.NewGuid().ToString("N"));
+    Paths.DataDir = taskTmp;
+    try
+    {
+        TaskDetails Td(string? taskXml, string path = @"\Test\Hostile", bool enabled = true) =>
+            TaskScanner.Parse(new TaskListing(path, enabled, taskXml!) { State = "Ready" });
+
+        var bad = Td("<Task><Actions><Exec></Task>");
+        Check("task XML: malformed document is flagged unreadable, not thrown",
+            bad.Unreadable && bad.UnreadableReason is { Length: > 0 }, bad.UnreadableReason ?? "");
+        Check("task XML: a flagged row keeps what the API supplied (path, state, enabled flag)",
+            bad.Path == @"\Test\Hostile" && bad.State == "Ready" && bad.Enabled && bad.Name == "Hostile" && bad.Folder == @"\Test");
+        Check("task XML: a flagged row claims no author, account, action, trigger or idle run",
+            bad.Author.Length == 0 && bad.RunAs.Length == 0 && bad.Actions.Count == 0 && bad.Triggers.Count == 0 &&
+            !bad.IdleTriggered && !bad.Hidden && bad.ActionsText == "-" && bad.TriggersText == "on demand",
+            $"{bad.Author}|{bad.RunAs}|{bad.ActionsText}|{bad.TriggersText}");
+        Check("task XML: empty document is flagged unreadable", Td("").Unreadable);
+        Check("task XML: whitespace-only document is flagged unreadable", Td(" \r\n\t ").Unreadable);
+        Check("task XML: null document is flagged unreadable", Td(null).Unreadable);
+        Check("task XML: text that is not XML is flagged unreadable", Td("not xml at all").Unreadable);
+        var truncated = Td("<?xml version=\"1.0\"?><Task xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"><RegistrationInfo>");
+        Check("task XML: a truncated document is flagged before any field is read", truncated.Unreadable && truncated.Author.Length == 0);
+        var dtd = Td("""<?xml version="1.0"?><!DOCTYPE t [<!ENTITY x SYSTEM "file:///C:/Windows/win.ini">]><Task><RegistrationInfo><Author>&x;</Author></RegistrationInfo></Task>""");
+        Check("task XML: a document with a DTD is refused, never expanded", dtd.Unreadable && dtd.Author.Length == 0, dtd.UnreadableReason ?? "");
+        var entity = Td("""<?xml version="1.0"?><!DOCTYPE t [<!ENTITY x "INJECTED">]><Task><RegistrationInfo><Author>&x;</Author></RegistrationInfo><Actions><Exec><Command>calc.exe</Command></Exec></Actions></Task>""");
+        Check("task XML: an internal entity never becomes an author or an action",
+            entity.Unreadable && entity.Author.Length == 0 && entity.Actions.Count == 0, entity.UnreadableReason ?? "");
+        var otherNs = Td("""<Task><RegistrationInfo><Author>A</Author></RegistrationInfo><Triggers><IdleTrigger/></Triggers></Task>""", @"\Test\Other");
+        Check("task XML: a document without the task namespace still parses", !otherNs.Unreadable && otherNs.Author == "A" && otherNs.IdleTriggered, otherNs.UnreadableReason ?? "");
+        Check("task XML: a readable row is not flagged", !td.Unreadable && td.UnreadableReason is null);
+
+        TaskDetails Named(string? path) => new() { Path = path! };
+        Check("task path: empty path has no name and sits in the root folder", Named("") is { } p0 && p0.Name == "" && p0.Folder == @"\");
+        Check("task path: a lone separator has no name and sits in the root folder", Named(@"\") is { } p1 && p1.Name == "" && p1.Folder == @"\");
+        Check("task path: one-level path", Named(@"\Solo") is { } p2 && p2.Name == "Solo" && p2.Folder == @"\");
+        Check("task path: deep path splits at the last separator", Named(@"\A\B\C") is { } p3 && p3.Name == "C" && p3.Folder == @"\A\B");
+        Check("task path: a path with no separator is its own name", Named("Bare") is { } p4 && p4.Name == "Bare" && p4.Folder == @"\");
+        Check("task path: a trailing separator yields an empty name", Named(@"\A\B\") is { } p5 && p5.Name == "" && p5.Folder == @"\A\B");
+        Check("task path: null path yields no name, not a throw", Named(null) is { } p6 && p6.Name == "" && p6.Folder == @"\" && !p6.IsMicrosoft);
+        Check("task path: Microsoft test needs the leading folder",
+            Named(@"\Microsoft\Windows\X").IsMicrosoft && !Named(@"\MicrosoftX\Y").IsMicrosoft && !Named(null).IsMicrosoft);
+
+        var scanned = TaskScanner.Scan(new[]
+        {
+            new TaskListing(@"\Test\Good", true, """<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Author>Good</Author></RegistrationInfo></Task>"""),
+            new TaskListing(@"\Test\Broken", true, "<Task><Actions>"),
+            new TaskListing(@"\Test\Empty", false, ""),
+            new TaskListing(@"\Test\Nothing", false, null!),
+        });
+        Check("scan skips unreadable tasks and keeps the readable one",
+            scanned.Count == 1 && scanned[0].Path == @"\Test\Good" && scanned[0].Author == "Good",
+            string.Join(",", scanned.Select(s => s.Path)));
+        Check("scan over an empty listing is empty", TaskScanner.Scan(Array.Empty<TaskListing>()).Count == 0);
+    }
+    finally
+    {
+        Paths.DataDir = savedTaskDir;
+        try { if (Directory.Exists(taskTmp)) Directory.Delete(taskTmp, true); } catch { }
+    }
+
     // Review fixes: unknown hardware, Windows-default scope, revert rows for unseen journal entries.
     Check("unknown hardware counts as present", new HardwareFacts().Has("hdd") && new HardwareFacts().Has("printer") && !new HardwareFacts { Hdd = false }.Has("hdd"));
     Check("Spooler only in aggressive", sc.Find("Spooler") is { Safe: null, Aggressive: "Manual", OnlyIfAbsent: "printer" });

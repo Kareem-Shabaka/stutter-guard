@@ -20,9 +20,33 @@ public sealed class TaskDetails
     public int? LastResult { get; init; }
     public DateTime? NextRun { get; init; }
 
-    public string Name => Path[(Path.LastIndexOf('\\') + 1)..];
-    public string Folder => Path.LastIndexOf('\\') <= 0 ? "\\" : Path[..Path.LastIndexOf('\\')];
-    public bool IsMicrosoft => Path.StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// Why the task's XML couldn't be read, or null when it was. Non-null means every field parsed
+    /// out of that XML is blank - nothing was read, so nothing is claimed. <see cref="TaskScanner.Scan"/>
+    /// logs the reason and skips the row; only the fields the Task Scheduler API supplied are kept.
+    /// </summary>
+    public string? UnreadableReason { get; init; }
+    public bool Unreadable => UnreadableReason is not null;
+
+    public string Name => NameIn(Path);
+    public string Folder => FolderIn(Path);
+    public bool IsMicrosoft => Path?.StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>Last segment of the task path. The COM API can hand back a null path; that is not a name.</summary>
+    private static string NameIn(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return "";
+        int cut = path.LastIndexOf('\\');
+        return cut < 0 ? path : path[(cut + 1)..];
+    }
+
+    /// <summary>Everything before the last segment, or the library root when there is none.</summary>
+    private static string FolderIn(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return "\\";
+        int cut = path.LastIndexOf('\\');
+        return cut <= 0 ? "\\" : path[..cut];
+    }
 
     public string ActionsText => Actions.Count == 0 ? "-" : string.Join(" | ", Actions);
     public string TriggersText => Triggers.Count == 0 ? "on demand" : string.Join(", ", Triggers);
@@ -30,22 +54,55 @@ public sealed class TaskDetails
 
 public static class TaskScanner
 {
-    public static List<TaskDetails> Scan()
+    public static List<TaskDetails> Scan() => Scan(TaskSched.ListAll(force: true));
+
+    /// <summary>One scan over a fixed listing, so the skip path can be exercised without the live library.</summary>
+    public static List<TaskDetails> Scan(IEnumerable<TaskListing> listings)
     {
         var list = new List<TaskDetails>();
-        foreach (var t in TaskSched.ListAll(force: true))
+        foreach (var t in listings)
         {
-            try { list.Add(Parse(t)); }
+            try
+            {
+                var task = Parse(t);
+                if (task.Unreadable) { Log.Warn($"Couldn't read task {t.Path}: {task.UnreadableReason}"); continue; }
+                list.Add(task);
+            }
             catch (Exception ex) { Log.Warn($"Couldn't read task {t.Path}: {ex.Message}"); }
         }
         return list.OrderBy(t => t.Path, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    /// <summary>Reads author, account, actions and triggers from the task's XML. Public for the tests.</summary>
+    /// <summary>
+    /// Reads author, account, actions and triggers from the task's XML. Public for the tests.
+    /// A malformed, empty or hostile document never throws: the row comes back with
+    /// <see cref="TaskDetails.UnreadableReason"/> set and everything read from the XML left blank,
+    /// so a caller reports "unreadable" instead of an author, an action or an idle flag it never saw.
+    /// </summary>
     public static TaskDetails Parse(TaskListing t)
     {
-        var doc = XDocument.Parse(t.Xml);
-        XNamespace ns = doc.Root?.Name.Namespace ?? XNamespace.None;
+        TaskDetails Unreadable(string reason) => new()
+        {
+            Path = t.Path,
+            Enabled = t.Enabled,
+            State = t.State,
+            LastRun = t.LastRun,
+            LastResult = t.LastResult,
+            NextRun = t.NextRun,
+            UnreadableReason = reason,
+        };
+
+        if (string.IsNullOrWhiteSpace(t.Xml)) return Unreadable("the task has no XML");
+        XDocument doc;
+        try { doc = XDocument.Parse(t.Xml); }
+        catch (Exception ex) { return Unreadable(ex.Message); }
+        if (doc.Root is null) return Unreadable("the task XML has no root element");
+        // XDocument.Parse accepts a document type declaration, and an entity inside one can expand
+        // into the author or the command line shown for the task. Task Scheduler never writes a DTD,
+        // so refuse one rather than let a substitution reach a field.
+        if (doc.DocumentType is not null) return Unreadable("the task XML declares a DTD");
+
+        XNamespace ns = doc.Root.Name.Namespace;
         XElement? E(XElement? parent, string name) => parent?.Element(ns + name);
         string V(XElement? parent, string name) => E(parent, name)?.Value.Trim() ?? "";
 
